@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/app/core/config.py -> parents: [0]=core, [1]=app, [2]=backend, [3]=project root
@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     llm_model: str = ""
     groq_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    llm_base_url: str = ""  # optional override; blank = the provider's standard endpoint
+    llm_temperature: float = Field(default=0.2, ge=0.0, le=1.0)  # low = factual and consistent
+    llm_max_tokens: int = Field(default=1024, ge=64, le=4096)
+    llm_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
 
     # Speech-to-text provider (used from Stage 6).
     stt_provider: STTProvider = "browser"
@@ -55,7 +59,7 @@ class Settings(BaseSettings):
     def allowed_email_domain_list(self) -> list[str]:
         return [d.strip().lower().lstrip("@") for d in self.allowed_email_domains.split(",") if d.strip()]
 
-    def _key_for(self, provider: str) -> SecretStr | None:
+    def api_key_for(self, provider: str) -> SecretStr | None:
         return {"groq": self.groq_api_key, "gemini": self.gemini_api_key}.get(provider)
 
     @property
@@ -63,14 +67,14 @@ class Settings(BaseSettings):
         """True when the selected LLM provider has everything it needs to run."""
         if self.llm_provider == "mock":
             return True
-        return self._key_for(self.llm_provider) is not None and bool(self.llm_model.strip())
+        return self.api_key_for(self.llm_provider) is not None and bool(self.llm_model.strip())
 
     def config_warnings(self) -> list[str]:
         """Human-readable setup problems. Names variables only; never includes values."""
         warnings: list[str] = []
         if self.llm_provider != "mock":
             key_name = f"{self.llm_provider.upper()}_API_KEY"
-            if self._key_for(self.llm_provider) is None:
+            if self.api_key_for(self.llm_provider) is None:
                 warnings.append(f"LLM_PROVIDER is '{self.llm_provider}' but {key_name} is not set.")
             if not self.llm_model.strip():
                 warnings.append("LLM_MODEL is not set.")

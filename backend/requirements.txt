@@ -7,3 +7,4 @@ uvicorn==0.52.4           # ASGI server that runs the FastAPI app
 pydantic-settings==2.15.0 # typed settings loaded from environment variables and .env
 sqlalchemy==2.1.4         # ORM for the SQLite ticket database (Stage 2)
 email-validator==2.3.0    # powers pydantic's EmailStr validation (Stage 2)
+httpx==0.28.1             # HTTP client for the LLM provider API (Stage 3); no provider SDKs needed

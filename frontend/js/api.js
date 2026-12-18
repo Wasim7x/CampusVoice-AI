@@ -52,6 +52,17 @@ export function getHealth() {
   return request("/api/health", { timeoutMs: 5000 });
 }
 
+// The AI reply can take a while (LLM call + one retry on the server), so allow more time than usual.
+const CHAT_TIMEOUT_MS = 50000;
+
 export function sendChat(sessionId, message) {
-  return request("/api/chat", { method: "POST", body: { session_id: sessionId, message } });
+  return request("/api/chat", {
+    method: "POST",
+    body: { session_id: sessionId, message },
+    timeoutMs: CHAT_TIMEOUT_MS,
+  });
+}
+
+export function clearSession(sessionId) {
+  return request(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE", timeoutMs: 5000 });
 }

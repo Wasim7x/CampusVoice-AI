@@ -1,12 +1,38 @@
-from fastapi import APIRouter
+from typing import Annotated
 
-from app.schemas.chat import ChatRequest, ChatResponse
-from app.services.mock_responder import mock_reply
+from fastapi import APIRouter, Depends, Path, Response, status
+
+from app.api.deps import get_agent, get_session_store
+from app.schemas.chat import SESSION_ID_PATTERN, ChatRequest, ChatResponse, ToolEvent
+from app.services.agent import Agent
+from app.services.session_store import SessionStore
 
 router = APIRouter(tags=["chat"])
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
-    """One conversation turn. Stage 1 returns mock replies; Stage 3 swaps in the AI agent here."""
-    return ChatResponse(session_id=request.session_id, reply=mock_reply(request.message), source="mock")
+def chat(
+    request: ChatRequest,
+    agent: Annotated[Agent, Depends(get_agent)],
+    sessions: Annotated[SessionStore, Depends(get_session_store)],
+) -> ChatResponse:
+    """One conversation turn. Provider failures become a 503 with a student-safe message."""
+    with sessions.turn(request.session_id) as session:
+        result = agent.run_turn(session, request.message)
+    return ChatResponse(
+        session_id=request.session_id,
+        reply=result.reply,
+        source="mock" if agent.llm.name == "mock" else "agent",
+        language=result.language,
+        events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
+    )
+
+
+@router.delete("/chat/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def clear_session(
+    session_id: Annotated[str, Path(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN)],
+    sessions: Annotated[SessionStore, Depends(get_session_store)],
+) -> Response:
+    """Forget a conversation (history and, from Stage 5, any pending ticket draft). Idempotent."""
+    sessions.clear(session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -1,7 +1,7 @@
-"""Placeholder replies used until the real AI agent is connected in Stage 3.
+"""Placeholder replies for LLM_PROVIDER=mock (no API key configured).
 
-These replies exist only to prove the frontend-to-backend round trip. They follow the project's
-honesty rules anyway: they never state placement facts and never claim that an action happened.
+They let the app run end to end without an AI model. They follow the project's honesty rules
+anyway: they never state placement facts and never claim that an action happened.
 """
 
 import re
@@ -30,6 +30,6 @@ def mock_reply(message: str) -> str:
     if words & _GREETINGS:
         return "[Mock mode] Hello! The connection to the CampusConnect server is working."
     return (
-        "[Mock mode] Your message reached the CampusConnect server. The AI agent is not connected "
-        "yet, so this is a placeholder reply."
+        "[Mock mode] Your message reached the CampusConnect server, but no AI model is configured "
+        "(LLM_PROVIDER=mock), so this is a placeholder reply."
     )

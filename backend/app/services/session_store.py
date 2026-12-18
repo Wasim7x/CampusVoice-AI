@@ -1,0 +1,116 @@
+"""In-memory conversation sessions.
+
+Each browser tab sends a random session_id. The server keeps that conversation's recent messages,
+so the LLM sees context ("What about its CGPA?" refers to the company mentioned earlier).
+
+Why on the server rather than sent by the browser each time: from Stage 5 the session also holds
+the pending ticket draft awaiting confirmation, and the browser must not be able to forge it.
+
+Limits that keep memory bounded:
+- history is trimmed to the most recent messages, cutting only at the start of a turn
+  (so a tool call is never separated from its result),
+- idle sessions expire after SESSION_TTL_SECONDS,
+- at most MAX_SESSIONS are kept (the least recently used one is dropped first).
+
+Trade-off (documented limitation): sessions are lost on restart and are not shared between
+multiple server processes.
+"""
+
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from app.core.errors import AppError
+from app.services.llm.base import ChatMessage
+
+SESSION_TTL_SECONDS = 2 * 60 * 60
+MAX_SESSIONS = 500
+MAX_HISTORY_MESSAGES = 24
+
+
+@dataclass
+class ConversationSession:
+    session_id: str
+    last_active: float
+    history: list[ChatMessage] = field(default_factory=list)
+    turns: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def commit_turn(self, messages: list[ChatMessage], max_messages: int = MAX_HISTORY_MESSAGES) -> None:
+        """Add one completed turn (user message, any tool calls/results, final reply)."""
+        self.history.extend(messages)
+        self.turns += 1
+        self.history = trim_history(self.history, max_messages)
+
+
+def trim_history(history: list[ChatMessage], max_messages: int) -> list[ChatMessage]:
+    if len(history) <= max_messages:
+        return history
+    start = len(history) - max_messages
+    # Move forward to the next user message so we never keep a tool result without its call.
+    while start < len(history) and history[start].role != "user":
+        start += 1
+    return history[start:]
+
+
+class SessionStore:
+    def __init__(
+        self,
+        ttl_seconds: float = SESSION_TTL_SECONDS,
+        max_sessions: int = MAX_SESSIONS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max_sessions = max_sessions
+        self._clock = clock
+        self._sessions: OrderedDict[str, ConversationSession] = OrderedDict()
+        self._lock = threading.Lock()  # protects the dict itself (FastAPI runs requests in threads)
+
+    def __len__(self) -> int:
+        return len(self._sessions)
+
+    def get_or_create(self, session_id: str) -> ConversationSession:
+        now = self._clock()
+        with self._lock:
+            self._drop_expired(now)
+            session = self._sessions.get(session_id)
+            if session is None:
+                session = ConversationSession(session_id=session_id, last_active=now)
+                self._sessions[session_id] = session
+                while len(self._sessions) > self._max_sessions:
+                    self._sessions.popitem(last=False)
+            self._sessions.move_to_end(session_id)
+            session.last_active = now
+            return session
+
+    def clear(self, session_id: str) -> None:
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
+    @contextmanager
+    def turn(self, session_id: str) -> Iterator[ConversationSession]:
+        """Run one conversation turn with exclusive access to the session.
+
+        A second message for the same session while the first is still being answered gets a 409,
+        so double submissions cannot interleave and corrupt the history.
+        """
+        session = self.get_or_create(session_id)
+        if not session.lock.acquire(blocking=False):
+            raise AppError(
+                "Please wait for my reply to your previous message.",
+                code="turn_in_progress",
+                status_code=409,
+            )
+        try:
+            yield session
+        finally:
+            session.last_active = self._clock()
+            session.lock.release()
+
+    def _drop_expired(self, now: float) -> None:
+        expired = [sid for sid, s in self._sessions.items() if now - s.last_active > self._ttl]
+        for sid in expired:
+            del self._sessions[sid]

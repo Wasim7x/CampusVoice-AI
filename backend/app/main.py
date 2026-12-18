@@ -29,6 +29,10 @@ from app.core.config import FRONTEND_DIR, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.session import create_db_engine, create_session_factory, init_db
+from app.services.llm import create_llm_provider
+from app.services.prompt_builder import load_system_template
+from app.services.session_store import SessionStore
+from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger("campusconnect")
 
@@ -41,12 +45,15 @@ mimetypes.add_type("image/svg+xml", ".svg")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Startup: create the database file/tables. Shutdown: close pooled connections."""
+    """Startup: create the database file/tables. Shutdown: close DB and LLM HTTP connections."""
     engine = app.state.engine
     init_db(engine)
     logger.info("Database ready (%s: %s)", engine.url.get_backend_name(), engine.url.database or "in-memory")
     yield
     engine.dispose()
+    close_llm = getattr(app.state.llm, "close", None)
+    if callable(close_llm):
+        close_llm()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -66,6 +73,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = create_db_engine(settings.database_url)
     app.state.session_factory = create_session_factory(app.state.engine)
 
+    # Agent building blocks. The LLM client makes no network call until the first chat message.
+    app.state.llm = create_llm_provider(settings)
+    app.state.tool_registry = ToolRegistry()  # empty in Stage 3; tools are registered from Stage 4
+    app.state.sessions = SessionStore()
+    app.state.system_template = load_system_template()
+
     register_exception_handlers(app)
     app.include_router(health.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
@@ -82,8 +95,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning("Frontend directory not found at %s; serving the API only.", FRONTEND_DIR)
 
     logger.info(
-        "CampusConnect %s ready (env=%s, llm=%s, stt=%s)",
-        __version__, settings.app_env, settings.llm_provider, settings.stt_provider,
+        "CampusConnect %s ready (env=%s, llm=%s, model=%s, llm_ready=%s, stt=%s)",
+        __version__, settings.app_env, settings.llm_provider, settings.llm_model or "-",
+        settings.llm_ready, settings.stt_provider,
     )
     for warning in settings.config_warnings():
         logger.warning("Config: %s", warning)

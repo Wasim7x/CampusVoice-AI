@@ -1,9 +1,9 @@
-// CampusConnect UI controller (Stage 1).
+// CampusConnect UI controller.
 // Responsibilities: render the conversation, send messages, show server status, clear the chat.
 // Messages are inserted with textContent (never innerHTML), so text typed by a student cannot
 // inject HTML or scripts into the page.
 
-import { getHealth, sendChat } from "./api.js";
+import { clearSession, getHealth, sendChat } from "./api.js";
 
 const STORAGE_KEYS = { session: "cc.sessionId", history: "cc.history" };
 const MAX_STORED_MESSAGES = 100;
@@ -127,8 +127,13 @@ function autoGrow() {
 async function refreshHealth() {
   try {
     const health = await getHealth();
-    const mode = health.llm.provider === "mock" ? "mock mode" : `AI: ${health.llm.provider}`;
-    setStatus("online", "Online", mode);
+    if (health.llm.provider === "mock") {
+      setStatus("online", "Online", "mock mode");
+    } else if (!health.llm.ready) {
+      setStatus("warning", "Online", "AI not configured");
+    } else {
+      setStatus("online", "Online", `AI: ${health.llm.provider}`);
+    }
     if (health.limits?.max_message_chars) {
       state.maxChars = health.limits.max_message_chars;
       els.input.maxLength = state.maxChars;
@@ -168,8 +173,10 @@ function clearConversation() {
   const hasMessages = state.history.some((m) => m.role === "user");
   if (hasMessages && !window.confirm("Clear this conversation?")) return;
 
+  // Tell the server to forget the old conversation (best effort), then start a fresh session id.
+  clearSession(state.sessionId).catch(() => { /* server unreachable: the old session expires on its own */ });
   state.history = [];
-  state.sessionId = newSessionId(); // a fresh session also resets server-side context (Stage 3+)
+  state.sessionId = newSessionId();
   storageSet(STORAGE_KEYS.session, state.sessionId);
   saveHistory();
   renderAll();

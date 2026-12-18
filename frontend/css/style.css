@@ -101,6 +101,7 @@ button, textarea { font: inherit; color: inherit; }
 }
 .status-pill--online { background: var(--color-success-soft); color: var(--color-success); }
 .status-pill--offline { background: var(--color-danger-soft); color: var(--color-danger); }
+.status-pill--warning { background: var(--color-warning-soft); color: #9a6700; }
 
 .btn {
   display: inline-flex;

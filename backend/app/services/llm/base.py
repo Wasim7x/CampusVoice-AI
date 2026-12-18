@@ -1,0 +1,103 @@
+"""Provider-neutral types for talking to an LLM.
+
+ChatMessage, ToolCall and LLMResponse use the OpenAI chat-completions shape, because Groq and
+Gemini (through its OpenAI-compatible endpoint) both accept it.
+
+Errors subclass AppError, so the API's existing error handler turns them into a 503 with a message
+that is safe to show a student. `detail` holds the technical reason, for server logs only. No
+error ever contains the API key.
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from app.core.errors import AppError
+
+Role = Literal["system", "user", "assistant", "tool"]
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: str  # raw JSON text exactly as the model wrote it; validated later by the tool layer
+
+
+@dataclass
+class ChatMessage:
+    role: Role
+    content: str | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str | None = None  # set on role="tool" messages: which call this result answers
+
+    def to_openai(self) -> dict[str, Any]:
+        message: dict[str, Any] = {"role": self.role, "content": self.content}
+        if self.tool_calls:
+            message["tool_calls"] = [
+                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
+                for c in self.tool_calls
+            ]
+        if self.tool_call_id:
+            message["tool_call_id"] = self.tool_call_id
+        return message
+
+
+@dataclass
+class LLMResponse:
+    content: str | None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    finish_reason: str | None = None
+
+
+class LLMProvider(Protocol):
+    name: str
+
+    def complete(
+        self,
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Literal["auto", "none"] = "auto",
+    ) -> LLMResponse: ...
+
+
+# ---------- errors ----------
+
+class LLMError(AppError):
+    code = "llm_error"
+    user_message = "The AI assistant is temporarily unavailable. Please try again in a moment."
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__(self.user_message, code=self.code, status_code=503)
+        self.detail = detail  # for logs only
+
+
+class LLMNotConfiguredError(LLMError):
+    code = "llm_not_configured"
+    user_message = (
+        "The AI assistant is not configured yet. Please ask the administrator to set the "
+        "LLM provider, model and API key."
+    )
+
+
+class LLMAuthError(LLMError):
+    code = "llm_auth_error"
+    user_message = "The AI assistant could not sign in to its provider. Please ask the administrator to check the API key."
+
+
+class LLMConfigError(LLMError):
+    code = "llm_config_error"
+    user_message = "The AI assistant is misconfigured (the selected model may be unavailable). Please ask the administrator to check LLM_MODEL."
+
+
+class LLMRateLimitError(LLMError):
+    code = "llm_rate_limited"
+    user_message = "The AI assistant is getting too many requests right now. Please wait a few seconds and try again."
+
+
+class LLMUnavailableError(LLMError):
+    code = "llm_unavailable"
+
+
+class LLMBadResponseError(LLMError):
+    code = "llm_bad_response"
+    user_message = "Sorry, I had trouble answering that. Could you rephrase your question?"

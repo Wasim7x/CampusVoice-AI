@@ -1,14 +1,15 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 MAX_MESSAGE_CHARS = 1000
+SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 
 
 class ChatRequest(BaseModel):
     # The browser generates a random session id (crypto.randomUUID) and keeps it in sessionStorage.
-    # From Stage 3 the backend uses it to keep each student's conversation history separate.
-    session_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    # The backend uses it to keep each student's conversation history separate.
+    session_id: str = Field(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN)
     message: str
 
     @field_validator("message")
@@ -22,8 +23,19 @@ class ChatRequest(BaseModel):
         return value
 
 
+class ToolEvent(BaseModel):
+    """A tool the agent actually ran this turn, with its real result (for UI cards from Stage 8)."""
+
+    tool: str
+    ok: bool
+    data: dict[str, Any] | None = None
+    error: str | None = None
+
+
 class ChatResponse(BaseModel):
     session_id: str
     reply: str
-    # "mock" until the real agent is connected in Stage 3, so the UI and tests can tell them apart.
+    # "mock" when LLM_PROVIDER=mock (placeholder replies), "agent" when a real LLM answered.
     source: Literal["mock", "agent"]
+    language: Literal["en", "hi", "hinglish"]
+    events: list[ToolEvent] = []

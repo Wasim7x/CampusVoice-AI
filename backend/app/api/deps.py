@@ -7,6 +7,8 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.services.agent import Agent
+from app.services.session_store import SessionStore
 from app.services.ticket_service import TicketService
 
 
@@ -33,3 +35,13 @@ def get_ticket_service(
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> TicketService:
     return TicketService(db, allowed_email_domains=settings.allowed_email_domain_list)
+
+
+def get_session_store(request: Request) -> SessionStore:
+    return request.app.state.sessions
+
+
+def get_agent(request: Request) -> Agent:
+    """The agent is cheap to build; its long-lived parts (LLM client, tools, prompt) live on app.state."""
+    state = request.app.state
+    return Agent(llm=state.llm, registry=state.tool_registry, system_template=state.system_template)

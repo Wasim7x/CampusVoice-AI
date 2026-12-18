@@ -1,0 +1,146 @@
+"""Tool registry and executor: the only way the LLM can make the backend do anything.
+
+How it works:
+1. Each tool is registered with a name, a description, a Pydantic model for its arguments and a
+   Python handler function.
+2. The registry sends the LLM a JSON schema of each tool (generated from the Pydantic model).
+3. When the LLM asks for a tool, `execute()`:
+   - rejects tools that were never registered (no arbitrary code, SQL or shell),
+   - parses and validates the arguments with the Pydantic model,
+   - runs the handler and returns a ToolResult (success data or a readable error).
+4. `execute()` never raises. Every failure becomes a ToolResult(ok=False), which goes back to
+   the LLM so it can tell the student honestly or ask for corrected details.
+
+Stage 3 registers no tools. Stage 4 adds the placement/FAQ search tools and Stage 5 the ticket tools.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from app.core.errors import AppError
+from app.services.llm.base import ToolCall
+
+logger = logging.getLogger("campusconnect.tools")
+
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+@dataclass
+class ToolContext:
+    """Per-turn information a tool may need (for example, which conversation it belongs to)."""
+
+    session: Any  # ConversationSession; typed loosely to avoid an import cycle
+
+
+@dataclass
+class ToolResult:
+    ok: bool
+    data: dict[str, Any] | None = None
+    error: str | None = None
+
+    def to_message_content(self) -> str:
+        body = {"ok": True, "data": self.data} if self.ok else {"ok": False, "error": self.error}
+        return json.dumps(body, ensure_ascii=False, default=str)
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str  # read by the LLM to decide when to call the tool
+    args_model: type[BaseModel]
+    handler: Callable[[BaseModel, ToolContext], dict[str, Any]]
+    prompt_hint: str = ""  # one line added to the system prompt's capability list
+
+
+@dataclass
+class ToolRegistry:
+    _tools: dict[str, Tool] = field(default_factory=dict)
+
+    def register(self, tool: Tool) -> None:
+        if not _TOOL_NAME.match(tool.name):
+            raise ValueError(f"Invalid tool name: {tool.name!r}")
+        if tool.name in self._tools:
+            raise ValueError(f"Tool already registered: {tool.name}")
+        self._tools[tool.name] = tool
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def names(self) -> list[str]:
+        return list(self._tools)
+
+    def schemas(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": _clean_schema(tool.args_model.model_json_schema()),
+                },
+            }
+            for tool in self._tools.values()
+        ]
+
+    def capability_text(self) -> str:
+        if not self._tools:
+            return (
+                "You currently have NO tools connected. You cannot look up placement records, FAQs "
+                "or existing tickets, and you cannot create support tickets. If a student needs one of "
+                "these, say plainly that this feature is not available yet and suggest contacting the "
+                "college's Training & Placement cell. For a support issue you may ask what the problem "
+                "is and offer general tips, but make clear that no ticket has been created."
+            )
+        lines = ["You can use only these tools:"]
+        lines += [f"- {t.name}: {t.prompt_hint or t.description}" for t in self._tools.values()]
+        return "\n".join(lines)
+
+    def execute(self, call: ToolCall, context: ToolContext) -> ToolResult:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            logger.warning("LLM requested unknown tool %r", call.name)
+            available = ", ".join(self._tools) or "none"
+            return ToolResult(ok=False, error=f"Unknown tool '{call.name}'. Available tools: {available}.")
+
+        try:
+            raw_args = json.loads(call.arguments or "{}")
+        except json.JSONDecodeError:
+            return ToolResult(ok=False, error="Tool arguments were not valid JSON.")
+        if not isinstance(raw_args, dict):
+            return ToolResult(ok=False, error="Tool arguments must be a JSON object.")
+
+        try:
+            args = tool.args_model.model_validate(raw_args)
+        except ValidationError as exc:
+            issues = "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg'].removeprefix('Value error, ')}"
+                for e in exc.errors()
+            )
+            logger.info("Tool %s rejected invalid arguments", tool.name)
+            return ToolResult(ok=False, error=f"Invalid arguments. {issues}")
+
+        try:
+            data = tool.handler(args, context)
+        except AppError as exc:  # expected, user-facing failures from our services
+            return ToolResult(ok=False, error=exc.message)
+        except Exception:
+            logger.exception("Tool %s failed unexpectedly", tool.name)
+            return ToolResult(ok=False, error="The tool failed unexpectedly, so the action was not completed.")
+
+        logger.info("Tool %s succeeded", tool.name)
+        return ToolResult(ok=True, data=data)
+
+
+def _clean_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Drop Pydantic's 'title' keys: they only add tokens and can confuse smaller models."""
+    if isinstance(schema, dict):
+        return {k: _clean_schema(v) for k, v in schema.items() if k != "title"}
+    if isinstance(schema, list):
+        return [_clean_schema(v) for v in schema]
+    return schema
