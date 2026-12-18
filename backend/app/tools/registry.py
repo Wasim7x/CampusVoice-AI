@@ -11,7 +11,8 @@ How it works:
 4. `execute()` never raises. Every failure becomes a ToolResult(ok=False), which goes back to
    the LLM so it can tell the student honestly or ask for corrected details.
 
-Stage 3 registers no tools. Stage 4 adds the placement/FAQ search tools and Stage 5 the ticket tools.
+Stage 4 registers the read-only placement/FAQ tools (app/tools/knowledge_tools.py); Stage 5 adds
+the ticket tools.
 """
 
 import json
@@ -61,6 +62,7 @@ class Tool:
 @dataclass
 class ToolRegistry:
     _tools: dict[str, Tool] = field(default_factory=dict)
+    _guidance: list[str] = field(default_factory=list)
 
     def register(self, tool: Tool) -> None:
         if not _TOOL_NAME.match(tool.name):
@@ -99,7 +101,19 @@ class ToolRegistry:
             )
         lines = ["You can use only these tools:"]
         lines += [f"- {t.name}: {t.prompt_hint or t.description}" for t in self._tools.values()]
-        return "\n".join(lines)
+        lines.append(
+            "Anything these tools cannot do is not available in this version: say so honestly "
+            "instead of pretending."
+        )
+        text = "\n".join(lines)
+        if self._guidance:
+            text += "\n\n" + "\n\n".join(self._guidance)
+        return text
+
+    def add_guidance(self, text: str) -> None:
+        """Add a block of usage rules for the registered tools to the system prompt."""
+        if text and text not in self._guidance:
+            self._guidance.append(text)
 
     def execute(self, call: ToolCall, context: ToolContext) -> ToolResult:
         tool = self._tools.get(call.name)

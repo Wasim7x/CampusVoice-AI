@@ -17,6 +17,11 @@ class DatabaseStatus(BaseModel):
     ready: bool
 
 
+class KnowledgeStatus(BaseModel):
+    placement_records: int | None  # None = the file could not be loaded
+    faqs: int | None
+
+
 class Limits(BaseModel):
     max_message_chars: int
 
@@ -29,5 +34,6 @@ class HealthResponse(BaseModel):
     database: DatabaseStatus
     llm: LLMStatus
     stt: STTStatus
+    knowledge: KnowledgeStatus
     limits: Limits
     warnings: list[str]

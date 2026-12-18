@@ -3,6 +3,7 @@
 `create_app()` builds the app in one place:
   1. settings     -> attached to app.state, so tests can inject their own
   2. database     -> engine + session factory on app.state; tables created at startup (lifespan)
+     knowledge    -> placement/FAQ services over validated JSON files, plus the agent's tools
   3. error handlers -> one consistent JSON error shape
   4. API routers  -> everything under /api
   5. frontend     -> index.html at "/", assets under /static (same origin, so no CORS needed)
@@ -24,14 +25,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api import chat, health, tickets
+from app.api import chat, health, knowledge, tickets
 from app.core.config import FRONTEND_DIR, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.database.session import create_db_engine, create_session_factory, init_db
+from app.schemas.knowledge import FaqDataset, PlacementDataset
+from app.services.data_source import JsonDataSource
+from app.services.faq_service import FaqService
 from app.services.llm import create_llm_provider
+from app.services.placement_service import PlacementService
 from app.services.prompt_builder import load_system_template
 from app.services.session_store import SessionStore
+from app.tools.knowledge_tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger("campusconnect")
@@ -45,10 +51,16 @@ mimetypes.add_type("image/svg+xml", ".svg")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Startup: create the database file/tables. Shutdown: close DB and LLM HTTP connections."""
+    """Startup: create the database tables and load the knowledge files.
+    Shutdown: close DB and LLM HTTP connections."""
     engine = app.state.engine
     init_db(engine)
     logger.info("Database ready (%s: %s)", engine.url.get_backend_name(), engine.url.database or "in-memory")
+    # Warm-load the knowledge files so a broken file shows up in the startup log, not on the first question.
+    logger.info(
+        "Knowledge base: %s placement records, %s FAQs",
+        app.state.placements.record_count(), app.state.faqs.count(),
+    )
     yield
     engine.dispose()
     close_llm = getattr(app.state.llm, "close", None)
@@ -75,7 +87,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Agent building blocks. The LLM client makes no network call until the first chat message.
     app.state.llm = create_llm_provider(settings)
-    app.state.tool_registry = ToolRegistry()  # empty in Stage 3; tools are registered from Stage 4
+    app.state.placements = PlacementService(
+        JsonDataSource(settings.placement_data_file, PlacementDataset, "placement records")
+    )
+    app.state.faqs = FaqService(JsonDataSource(settings.faq_data_file, FaqDataset, "placement FAQs"))
+    app.state.tool_registry = ToolRegistry()
+    register_knowledge_tools(app.state.tool_registry, app.state.placements, app.state.faqs)
     app.state.sessions = SessionStore()
     app.state.system_template = load_system_template()
 
@@ -83,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
     app.include_router(tickets.router, prefix="/api")
+    app.include_router(knowledge.router, prefix="/api")
 
     if FRONTEND_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

@@ -7,7 +7,14 @@ from app.api.deps import get_app_settings
 from app.core.config import Settings
 from app.database.session import database_is_reachable
 from app.schemas.chat import MAX_MESSAGE_CHARS
-from app.schemas.health import DatabaseStatus, HealthResponse, Limits, LLMStatus, STTStatus
+from app.schemas.health import (
+    DatabaseStatus,
+    HealthResponse,
+    KnowledgeStatus,
+    Limits,
+    LLMStatus,
+    STTStatus,
+)
 
 router = APIRouter(tags=["health"])
 
@@ -15,15 +22,28 @@ router = APIRouter(tags=["health"])
 @router.get("/health", response_model=HealthResponse)
 def health(request: Request, settings: Annotated[Settings, Depends(get_app_settings)]) -> HealthResponse:
     """Liveness check plus a summary of configuration. Reports *whether* keys exist, never their values."""
-    db_ready = database_is_reachable(request.app.state.engine)
+    state = request.app.state
+    db_ready = database_is_reachable(state.engine)
+    placement_count = state.placements.record_count()
+    faq_count = state.faqs.count()
+
+    warnings = settings.config_warnings()
+    # Details of a broken data file go to the server log only; the public endpoint just names the file.
+    if placement_count is None:
+        warnings.append("Placement records could not be loaded; check the server log.")
+    if faq_count is None:
+        warnings.append("FAQs could not be loaded; check the server log.")
+
+    all_ready = db_ready and placement_count is not None and faq_count is not None
     return HealthResponse(
-        status="ok" if db_ready else "degraded",
+        status="ok" if all_ready else "degraded",
         app="CampusConnect",
         version=__version__,
         environment=settings.app_env,
         database=DatabaseStatus(ready=db_ready),
         llm=LLMStatus(provider=settings.llm_provider, model=settings.llm_model, ready=settings.llm_ready),
         stt=STTStatus(provider=settings.stt_provider),
+        knowledge=KnowledgeStatus(placement_records=placement_count, faqs=faq_count),
         limits=Limits(max_message_chars=MAX_MESSAGE_CHARS),
-        warnings=settings.config_warnings(),
+        warnings=warnings,
     )

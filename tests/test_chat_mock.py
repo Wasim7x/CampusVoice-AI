@@ -21,7 +21,9 @@ def test_mock_gives_no_placement_facts(client):
     body = client.post(
         "/api/chat", json={"session_id": SESSION, "message": "Any AI internships for 2027 batch?"}
     ).json()
-    assert "not connected yet" in body["reply"]
+    assert "No AI model is configured" in body["reply"]
+    assert "won't guess" in body["reply"]
+    assert "2027" not in body["reply"]
 
 
 def test_empty_and_whitespace_messages_rejected(client):

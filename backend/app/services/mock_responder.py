@@ -24,8 +24,9 @@ def mock_reply(message: str) -> str:
         )
     if words & _PLACEMENT_WORDS:
         return (
-            "[Mock mode] Placement search is not connected yet, so I can't share any placement "
-            "details. Once it is, I will answer only from the placement records database."
+            "[Mock mode] No AI model is configured, so I can't understand placement questions or "
+            "search the placement records from chat, and I won't guess. Configure an AI model in "
+            ".env to enable placement answers."
         )
     if words & _GREETINGS:
         return "[Mock mode] Hello! The connection to the CampusConnect server is working."

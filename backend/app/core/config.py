@@ -18,7 +18,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # backend/app/core/config.py -> parents: [0]=core, [1]=app, [2]=backend, [3]=project root
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
-DEFAULT_DATABASE_URL = f"sqlite:///{(PROJECT_ROOT / 'data' / 'campusconnect.db').as_posix()}"
+DATA_DIR = PROJECT_ROOT / "data"
+DEFAULT_DATABASE_URL = f"sqlite:///{(DATA_DIR / 'campusconnect.db').as_posix()}"
 
 LLMProvider = Literal["mock", "groq", "gemini"]
 STTProvider = Literal["browser", "groq_whisper"]
@@ -50,6 +51,10 @@ class Settings(BaseSettings):
 
     # Database. Absolute default path, so the app finds the same file from any working directory.
     database_url: str = DEFAULT_DATABASE_URL
+
+    # Knowledge base (Stage 4): validated JSON files, reloaded automatically when edited.
+    placement_data_file: Path = DATA_DIR / "placement_records.json"
+    faq_data_file: Path = DATA_DIR / "faqs.json"
 
     # Optional comma-separated list, e.g. "college.edu,student.college.edu".
     # Empty means any valid email domain is accepted.

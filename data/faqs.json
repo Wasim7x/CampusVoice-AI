@@ -1,0 +1,95 @@
+{
+  "dataset_notice": "General guidance written for this CampusConnect demo. These answers are not the official rules of any college; students should confirm details with their Training & Placement cell.",
+  "faqs": [
+    {
+      "id": "faq-documents",
+      "question": "What documents are usually needed for placement registration?",
+      "answer": "Commonly requested documents include an updated resume, semester mark sheets or a grade card, your college ID card, a recent passport-size photograph and a government photo ID. Some companies also ask for internship or project certificates. The exact list is decided by your college's Training & Placement cell, so please confirm with them.",
+      "keywords": ["documents", "papers", "certificates", "marksheet", "resume", "registration", "dastavez", "kagaz"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-register-drive",
+      "question": "How do I register for a placement drive?",
+      "answer": "Usually you register through the form or portal announced by your Training & Placement cell before the drive's deadline, after checking that you meet the eligibility criteria such as batch, CGPA, branch and backlogs. The exact process differs between colleges, so follow your placement cell's official notice.",
+      "keywords": ["register", "registration", "apply", "drive", "process", "sign up", "form"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-cgpa-cutoff",
+      "question": "What does a minimum CGPA requirement mean?",
+      "answer": "It is the lowest CGPA a company accepts for an application. If your CGPA is below the stated minimum, you are usually not eligible for that opportunity. Some companies also have rules about active backlogs. Always check the official notice for the exact criteria.",
+      "keywords": ["cgpa", "cutoff", "cut-off", "minimum", "eligibility", "eligible", "grade", "marks"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-backlogs",
+      "question": "Can I apply if I have backlogs?",
+      "answer": "It depends on the company. Some companies do not accept students with active backlogs, while others allow a limited number. The official notice for each opportunity should state the rule; if it does not, ask your Training & Placement cell.",
+      "keywords": ["backlog", "backlogs", "arrear", "arrears", "failed", "kt", "eligibility"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-missed-deadline",
+      "question": "What happens if I miss an application deadline?",
+      "answer": "Late applications are generally not accepted, but this depends on the company and your college. Contact your Training & Placement cell as soon as possible to ask whether any exception is possible.",
+      "keywords": ["deadline", "missed", "late", "last date", "extension"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-internship-vs-fulltime",
+      "question": "What is the difference between an internship and a full-time role?",
+      "answer": "An internship is a temporary position, often for a few weeks or months, usually with a stipend. A full-time role is a permanent job, usually offered to students in their final year, with an annual salary (CTC). Some internships can lead to a full-time offer.",
+      "keywords": ["internship", "full-time", "full time", "job", "difference", "stipend", "ctc", "fresher"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-ppo",
+      "question": "What is a PPO (pre-placement offer)?",
+      "answer": "A pre-placement offer, or PPO, is a full-time job offer that a company makes to an intern based on their performance during the internship, before regular campus placements. Colleges often have their own rules about whether students with a PPO can still sit for other companies, so check with your placement cell.",
+      "keywords": ["ppo", "pre-placement", "pre placement", "offer", "conversion"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-resume",
+      "question": "How should I prepare my resume for placements?",
+      "answer": "Keep it to one page, put your education, skills and projects first, describe what you built and the results, use simple formatting, and check spelling. Tailor the skills section to the role you are applying for, and make sure everything on it is something you can explain in an interview.",
+      "keywords": ["resume", "cv", "prepare", "format", "tips"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-interview-prep",
+      "question": "How can I prepare for placement interviews and tests?",
+      "answer": "Practise aptitude questions and coding problems regularly, revise core subjects for your branch, be ready to explain every project on your resume, and do mock interviews with friends or seniors. Read about each company before its test or interview.",
+      "keywords": ["interview", "test", "aptitude", "coding", "prepare", "preparation", "tips"],
+      "source": "General guidance (DEMO) - confirm with your Training & Placement cell",
+      "last_updated": "2026-12-18",
+      "verified": false
+    },
+    {
+      "id": "faq-data-official",
+      "question": "Is the placement information in CampusConnect official?",
+      "answer": "Not in this demo version. Records labelled DEMO DATA are sample data created to show how CampusConnect works; they are not real college notices. Only records marked as verified come from an official source, and you should still confirm the details with your Training & Placement cell.",
+      "keywords": ["official", "verified", "real", "genuine", "authentic", "trust", "demo", "data"],
+      "source": "About CampusConnect (demo version)",
+      "last_updated": "2026-12-18",
+      "verified": false
+    }
+  ]
+}
