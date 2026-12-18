@@ -6,10 +6,9 @@ do, what has not been verified, and the trade-offs made on purpose. Test results
 
 ## Not verified yet
 
-- **Real LLM behaviour.** All automated and browser tests use a scripted or simulated model. No
-  API key was available, so the live scenarios in `tests/test_live_llm.py` have not been run.
-  Whether the real model words answers well, picks the right tools and refuses to invent facts
-  still has to be checked by running them and reading the transcripts.
+- **Real LLM behaviour beyond the scripted scenarios.** The 20 live scenarios were run once per
+  model on 19 December 2026 (`openai/gpt-oss-120b`: 20/20). Model output varies between runs and
+  wordings, so this is good evidence, not a guarantee.
 - **Real speech quality.** Recognition accuracy and voice quality were tested only with simulated
   speech, a generated WAV file and a silent voice. They need a person with a microphone and
   speakers (Stage 10).
@@ -26,6 +25,15 @@ do, what has not been verified, and the trade-offs made on purpose. Test results
 
 ## AI answers
 
+- **The model matters.** On the same tests, `openai/gpt-oss-120b` passed 20/20 and Groq's preview
+  model `qwen/qwen3.8-27b` passed 13/20 (broken tool calls, tickets never prepared). Preview models
+  can also be withdrawn at short notice; Groq retired `llama-3.3-70b-versatile` in August 2026.
+- **Free-plan limits are tight.** Groq's free plan allows 100 requests a day per model and limits
+  tokens per minute. Every model call sends the system prompt and tool definitions (about 4,100
+  input tokens), and a question that uses a tool needs two calls. When the limit is hit the app
+  waits up to 15 seconds and then answers; if it is still busy, the student sees "too many
+  requests, please wait". A live-test run plus a tester session do not fit in one day's quota.
+
 - **Not inventing placement facts is a prompt rule, not a code check.** The model is told never to
   invent companies, cut-offs or deadlines, and every record it receives says whether it is
   verified. The code does check ticket IDs (an ID that no tool returned is replaced), but it cannot
@@ -33,6 +41,8 @@ do, what has not been verified, and the trade-offs made on purpose. Test results
   an answer lists the records actually returned by the search, marked as demo data.
 - **Hinglish is best effort.** Language is detected with a simple word-list heuristic. Short or
   mixed messages can be classified as English, so the reply may come back in English.
+- **Hindi replies can be terse.** In the live run, a Hindi message about a registration problem got
+  "please tell me your full name" without first saying a ticket would be raised.
 - **The confirmation check uses word lists.** "yes", "haan", "हाँ" and similar count as yes; anything
   else is treated as unclear and the student is asked again. This fails safe (no ticket without a
   clear yes), but unusual phrasings may need a second answer.

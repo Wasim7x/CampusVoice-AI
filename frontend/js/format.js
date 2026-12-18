@@ -3,16 +3,17 @@
 // raw symbols looks broken, but rendering markdown as HTML would let model output inject markup.
 // So this builds DOM nodes directly (createElement + textContent, never innerHTML) and supports only
 // a small, safe subset:
-//   - **bold**
+//   - **bold** and *italic*
 //   - lines starting with "- ", "* ", "• " (bullets) or "1. " / "1) " (numbered)
 //   - http(s) links, bare or as [text](url), opened in a new tab without access to this page
 // Everything else is shown exactly as written.
 
 const BULLET = /^\s*[-*•]\s+(.*)$/;
 const NUMBERED = /^\s*\d{1,2}[.)]\s+(.*)$/;
-// [text](https://...) | **bold** | https://... ; bold needs non-space, non-star edges, so masked
-// emails such as d***@example.com are left alone.
-const INLINE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*\*|(https?:\/\/[^\s<>"')\]]+)/g;
+// [text](https://...) | **bold** | https://... | *italic*. Bold and italic need non-space, non-star
+// edges, and italic must not touch a letter or another star, so masked emails such as
+// d***@example.com, 5*3 and "2 * 3" are left alone.
+const INLINE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*\*|(https?:\/\/[^\s<>"')\]]+)|(?<![*\w])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![*\w])/g;
 
 /** Return a DocumentFragment for `text`, with safe formatting applied. */
 export function renderRichText(text) {
@@ -61,11 +62,15 @@ function appendInline(parent, text) {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     if (match.index > last) parent.append(text.slice(last, match.index));
-    const [whole, linkText, linkUrl, boldText, bareUrl] = match;
+    const [whole, linkText, linkUrl, boldText, bareUrl, italicText] = match;
     if (boldText !== undefined) {
       const strong = document.createElement("strong");
       strong.textContent = boldText;
       parent.append(strong);
+    } else if (italicText !== undefined) {
+      const em = document.createElement("em");
+      em.textContent = italicText;
+      parent.append(em);
     } else {
       // A bare URL may swallow the sentence's closing punctuation: keep that as text.
       const url = linkUrl || bareUrl.replace(/[.,;:!?]+$/, "");

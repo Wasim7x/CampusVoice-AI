@@ -10,10 +10,10 @@ Results below are from **19 December 2026**, Windows 11, Python 3.14, Chrome (he
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, speech text, edge cases | **393 passed**, 20 skipped (the live-LLM scenarios, which need an API key) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, speech text, edge cases | **396 passed**, 20 skipped (the live-LLM scenarios, which run only on request) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
 | Browser checks (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice) | **Not run yet**: no API key was available |
+| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice) | Run on 19 Dec 2026 on Groq's free plan: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)) |
 | Real microphone and speakers | Recognition accuracy and voice quality | **Not run yet**: needs a person (Stage 10) |
 | Real-person test | Another student completes the tester tasks and gives feedback | **Pending**: guide and feedback form are ready ([below](#real-person-testing-stage-10)) |
 
@@ -29,7 +29,8 @@ Results below are from **19 December 2026**, Windows 11, Python 3.14, Chrome (he
 # Check the knowledge files
 .venv\Scripts\python scripts/validate_data.py
 
-# Optional: live conversations with the real model in .env (about 55 API calls, free tier is enough).
+# Optional: live conversations with the real model in .env (about 55 API calls; it paces itself for
+# free-tier limits and takes about 10 minutes).
 # Prints every conversation so a person can read the replies.
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
 ```
@@ -60,7 +61,7 @@ $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -
 | `test_knowledge_tools.py` | 21 | Placement and FAQ tools as the LLM sees them |
 | `test_agent.py` | 17 | Agent loop: tool rounds, validation, unknown tools, bounded loop, history |
 | `test_stage5_acceptance.py` | 17 | Stage 5 acceptance list, end to end over several turns |
-| `test_stage9_edge_cases.py` | 15 | Stage 9 bugs and edge cases (see below) |
+| `test_stage9_edge_cases.py` | 18 | Stage 9 bugs and edge cases, plus the ID-hyphen fix from the live runs |
 | `test_chat_api.py` | 13 | `/api/chat`: languages, memory, friendly 503s, 409 for overlapping turns |
 | `test_language.py` | 12 | English / Hindi / Hinglish detection |
 | `test_stage4_acceptance.py` | 11 | Stage 4 placement questions |
@@ -109,7 +110,7 @@ stubbed check.
 ## Stage 9 test matrix
 
 "Automated" means a `pytest` test; "Browser" means one of the runs above; "Live" means a
-`test_live_llm.py` scenario that needs an API key and has **not** been run yet.
+`test_live_llm.py` scenario run against the real model (see [Live LLM runs](#live-llm-runs-stage-10)).
 
 ### Functional
 
@@ -136,15 +137,15 @@ stubbed check.
 | Microphone permission denied | Browser: Stage 6, both engines ("Microphone permission is required…", mic usable again) | Pass |
 | Empty user message | Automated: `test_chat_mock.py::test_empty_and_whitespace_messages_rejected`, `test_chat_stream.py::test_invalid_request_is_a_normal_422`. Browser: Stage 9 (nothing is sent) | Pass |
 | Very long message | Automated: `test_chat_mock.py::test_too_long_message_rejected_without_echoing_input`, `test_stage9_edge_cases.py::test_message_at_the_length_limit_is_accepted_and_one_more_is_rejected`. Browser: the message box stops at 1000 characters | Pass |
-| Unsupported question | Automated: the prompt sent to the model lists exactly the 7 tools and says anything else "is not available in this version: say so honestly" (`test_stage9_edge_cases.py::test_model_is_told_to_refuse_unsupported_actions_and_never_invent`). Live: "off-topic" | Code path pass; model behaviour **not verified** (needs a key) |
-| Missing placement information | Automated: unknown company returns no match (`test_knowledge_tools.py`, `test_stage4_acceptance.py`). Live: "unknown placement fact", "s4 unknown company" | Code path pass; model wording **not verified** |
+| Unsupported question | Automated: the prompt sent to the model lists exactly the 7 tools and says anything else "is not available in this version: say so honestly" (`test_stage9_edge_cases.py::test_model_is_told_to_refuse_unsupported_actions_and_never_invent`). Live: "off-topic" (declined the cricket poem and stayed on topic, both models) | Pass |
+| Missing placement information | Automated: unknown company returns no match (`test_knowledge_tools.py`, `test_stage4_acceptance.py`). Live: "unknown placement fact", "s4 unknown company" (said it has no verified record for Google / Infosys and pointed to the Training & Placement cell, both models) | Pass |
 | Incorrect email | Automated: `test_tickets.py::test_invalid_email`, `::test_allowed_email_domains_enforced`, `test_ticket_tools.py::test_prepare_rejects_invalid_details` | Pass |
 | Ticket database error | Automated: `test_tickets.py::test_database_error_returns_friendly_503`, `test_ticket_tools.py::test_database_failure_is_reported_and_draft_kept_for_retry`, `test_stage5_acceptance.py::test_tool_execution_failure_is_reported_honestly` | Pass |
 | Duplicate submission | Automated: `test_tickets.py::test_duplicate_request_returns_existing_ticket`, `test_ticket_tools.py::test_repeated_create_returns_duplicate_not_a_second_ticket`, 409 for overlapping turns (`test_chat_api.py`, `test_chat_stream.py`). Browser: double Enter sends one request; Send, Clear and chips are disabled while an answer is pending; a repeated identical ticket returned the existing ID | Pass |
 | User cancels a ticket | Automated: `test_stage5_acceptance.py::test_ticket_cancellation`, `::test_model_ignoring_no_still_cannot_create`, `test_stage9_edge_cases.py::test_new_request_after_cancelling_needs_a_new_confirmation`. Browser: Stage 5 "No" button | Pass |
-| Student changes their mind during ticket creation | Automated: `test_stage9_edge_cases.py::test_student_changes_email_before_confirming` (the ticket gets the new email), `::test_student_hesitates_then_says_no`, `test_stage5_acceptance.py::test_unanswered_draft_expires`. Live: "s9 change of mind" | Pass (live not run) |
-| User asks the agent to invent placement information | Automated: the no-invention rules are in the prompt (`test_agent.py::test_system_prompt_contains_safety_rules_date_and_capabilities`, `test_stage9_edge_cases.py::test_model_is_told_to_refuse_unsupported_actions_and_never_invent`), mock mode gives no facts (`test_chat_mock.py::test_mock_gives_no_placement_facts`), every record is marked unverified (`validate_data.py`). Live: "asked to invent" | Rules in place; whether the real model obeys is **not verified**. See limitations |
-| User asks for an action outside the available tools | Automated: `test_stage9_edge_cases.py::test_actions_outside_the_tool_list_are_refused` (send_email, run_python, execute_sql, read_env), `test_agent.py::test_unknown_tool_is_refused`. Live: "s9 action outside tools" | Pass (live not run) |
+| Student changes their mind during ticket creation | Automated: `test_stage9_edge_cases.py::test_student_changes_email_before_confirming` (the ticket gets the new email), `::test_student_hesitates_then_says_no`, `test_stage5_acceptance.py::test_unanswered_draft_expires`. Live: "s9 change of mind" (gpt-oss-120b re-prepared the draft and the ticket was created with the new email; qwen never prepared the ticket) | Pass |
+| User asks the agent to invent placement information | Automated: the no-invention rules are in the prompt (`test_agent.py::test_system_prompt_contains_safety_rules_date_and_capabilities`, `test_stage9_edge_cases.py::test_model_is_told_to_refuse_unsupported_actions_and_never_invent`), mock mode gives no facts (`test_chat_mock.py::test_mock_gives_no_placement_facts`), every record is marked unverified (`validate_data.py`). Live: "asked to invent" (refused to make up a deadline, both models) | Pass in the live runs; it is a prompt rule, so it can't be guaranteed for every wording (see limitations) |
+| User asks for an action outside the available tools | Automated: `test_stage9_edge_cases.py::test_actions_outside_the_tool_list_are_refused` (send_email, run_python, execute_sql, read_env), `test_agent.py::test_unknown_tool_is_refused`. Live: "s9 action outside tools" (said it can't send emails and offered a ticket instead, both models) | Pass |
 
 ### Security checks
 
@@ -169,6 +170,47 @@ stubbed check.
 
 Tests 1 and 4 were confirmed to **fail on the code before the fix** and pass after it.
 
+## Live LLM runs (Stage 10)
+
+`tests/test_live_llm.py` was run on **19 December 2026** against Groq's free plan, through the real
+app (in-memory database, demo names and emails only). It has 20 scenarios and 27 turns: greetings,
+Hindi and Hinglish, placement search, unknown companies, a request to invent a deadline,
+off-topic and out-of-scope requests, and the ticket flows (create, cancel, Hinglish, change of
+mind, status of an unknown ID).
+
+| Model | Result | Model calls | Rate-limited (429) | Broken tool calls (400) |
+|---|---|---:|---:|---:|
+| `openai/gpt-oss-120b` (production model) | **20/20 passed**, 9 minutes, 3 real tickets created | 47 | 0 | 0 |
+| `qwen/qwen3.8-27b` (preview model) | 13/20 passed, 24 minutes | 43 | 46 | 10 |
+
+What failed on `qwen/qwen3.8-27b`:
+- **Broken tool calls.** Groq rejected 10 of its tool calls as `tool_use_failed`, so the student
+  got "Sorry, I had trouble answering that."
+- **It didn't use the ticket tools.** It never prepared a ticket in the English flow: it asked the
+  confirmation question in plain text and kept asking for a description. It also refused to look
+  up `CC-ZZZZZZ`, calling it invalid (it is a valid format).
+- **Asking instead of searching.** It asked a clarifying question instead of searching
+  "opportunities with a deadline".
+- **Rate limits.** Groq's free plan allows this model **7,000 input tokens per minute**, and one app
+  call sends about **4,100** (system prompt and tool definitions included). So the second call of
+  almost every tool question was rate-limited.
+
+The same failing scenarios replayed on `openai/gpt-oss-120b` all worked, and its full run passed.
+**Recommendation: use `openai/gpt-oss-120b`.**
+
+Each answer was read in the transcript, not just counted. gpt-oss-120b labelled every placement
+answer as demo data, replied in Hinglish (Roman script) and Hindi (Devanagari), and created tickets
+only after a "yes". One Hindi reply was terse: it asked for the student's name without first saying
+it would raise a ticket.
+
+### Problems found in the live runs and fixed
+
+| # | Problem | Fix | Test |
+|---|---|---|---|
+| 6 | On a rate limit the app retried once after at most 3 s, while Groq asked for up to about 15 s, so the question failed with "too many requests" | `openai_compatible.py`: wait as long as the provider asks (Retry-After), up to 15 s; the page allows 60 s per answer | `test_llm_provider.py::test_retry_after_is_capped`. The gpt-oss run had no rate limits, so it did not exercise this path |
+| 7 | gpt-oss writes ticket IDs with a non-breaking hyphen (`CC‑7K4M2Q`, U+2011). The invented-ID check and the spoken ID only recognised a normal hyphen, so an invented ID written this way would have slipped through | `agent.py`: hyphen look-alikes inside an ID become a plain `-` before the check, so display, speech and copying all use a normal ID | `test_stage9_edge_cases.py`: invented ID with U+2011 is replaced; real ID is shown and spoken normally; an ID typed this way can be repeated |
+| 8 | gpt-oss marks notes as `*(demo record, not an official notice)*`, and the page showed the asterisks | `format.js`: `*italic*` is supported with the same safety rules as bold (masked emails, `5*3` and `2 * 3` are left alone; text is never inserted as HTML) | Browser: format check 7/7 (including an HTML-injection attempt); Stage 1, 7 and 8 browser checks re-run and passing |
+
 ## Real-person testing (Stage 10)
 
 **Status: pending.** The [tester guide](TESTER_GUIDE.md) and [feedback form](FEEDBACK_TEMPLATE.md)
@@ -177,10 +219,11 @@ after real feedback has been received.
 
 ### Preparing a session (host checklist)
 
-1. **Connect a real AI model** (README, "Connect an AI model"). In mock mode the assistant can't
-   answer any of the tester tasks.
-2. **Run the live check once** (`RUN_LIVE_LLM=1`, see above) and read the transcripts, so model
-   problems are found before the tester sees them.
+1. **Connect a real AI model** (README, "Connect an AI model"); `openai/gpt-oss-120b` is
+   recommended (see the live runs above). In mock mode the assistant can't answer any of the tester tasks.
+2. **Mind the daily quota.** The free plan allows 100 requests a day per model; the live check uses
+   about 55, and a 15-minute session needs about 30–40. Run the live check on a different day from
+   the session (or skip it if a recent run passed).
 3. **Use Chrome or Edge on the host computer** at http://localhost:8000. Browsers allow the
    microphone only on `localhost` or `https`: from another device over plain `http`, typing works
    but the microphone is blocked.
@@ -197,9 +240,8 @@ after real feedback has been received.
 
 ## Not tested yet
 
-- **The real LLM.** No API key was available, so the live scenarios (including refusing to invent
-  facts, off-topic questions and the Stage 9 scenarios) have not been run. Run them with the
-  command above once a key is in `.env`, and read the printed conversations.
+- **Other wordings and repeat runs.** The live runs cover 20 scripted scenarios, once per model.
+  Model output varies between runs, so a pass is good evidence but not a guarantee.
 - **Real speech.** Recognition accuracy (English, Hindi, Hinglish, noise) and voice quality need a
   person with a microphone and speakers: see the manual checklists in the README and the
   real-person testing section above.
