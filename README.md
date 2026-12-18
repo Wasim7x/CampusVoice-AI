@@ -4,11 +4,12 @@ CampusConnect is a multilingual (English, Hindi, Hinglish) voice assistant for c
 It answers placement questions from a curated knowledge base, helps students raise support tickets,
 and speaks its answers back.
 
-> **Status: Stage 5, safe agent tools.** Chat is answered by a configurable LLM (Groq or Gemini)
+> **Status: Stage 6, speech input.** Chat is answered by a configurable LLM (Groq or Gemini)
 > with conversation memory and strict no-invention rules. The agent can search placement records
 > and FAQs, look up companies, raise support tickets (only after the student confirms) and check
-> ticket status, all through validated, registered tools. Voice is added in Stages 6–7. Without an
-> API key the app runs in **mock mode**.
+> ticket status, all through validated, registered tools. Students can also speak their question:
+> the transcript goes into the message box to check and edit before sending. Spoken answers
+> (text-to-speech) come in Stage 7. Without an API key the app runs in **mock mode**.
 
 ## Tech stack
 
@@ -71,7 +72,8 @@ Agent tests use a scripted fake LLM, so they need no API key or network.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | Server, database and provider status (never key values) |
-| POST | `/api/chat` | One agent turn: `{session_id, message}` → `{reply, language, source, events, pending_ticket}` |
+| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, language, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice` |
+| POST | `/api/stt?language=en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. Only when `STT_PROVIDER=groq_whisper` |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation (used by "Clear chat") |
 | POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat |
 | GET | `/api/tickets/{ticket_id}` | Ticket status: no name, masked email; ID case and dash are optional |
@@ -174,12 +176,78 @@ How a tool call is handled (`backend/app/tools/registry.py`):
 5. If a reply mentions a ticket ID that no tool returned and the student never typed, the reply
    is replaced with an honest message, so an invented ID is never shown.
 
+## Voice input (speech-to-text)
+
+Click the microphone, speak, then click it again (or **Done**). You can also just stop talking.
+The words appear in the message box, where you can **check and correct them before sending**.
+Nothing is sent automatically. Use the language selector under the box to choose English,
+हिन्दी (Hindi) or Hinglish. **Esc** or **Cancel** throws the recording away.
+
+A spoken question goes through **the same agent, tools and safety rules as a typed one**. There is
+no separate voice logic. The only difference is `input_mode: "voice"`, which adds one line to the
+system prompt: the text may contain recognition mistakes, so ask the student to repeat or type if
+it is unclear, and read spoken emails such as "name dot surname at gmail dot com" carefully.
+
+### Two speech engines
+
+| | Browser (default) | Groq Whisper (optional) |
+|---|---|---|
+| Setting | `STT_PROVIDER=browser` | `STT_PROVIDER=groq_whisper` plus `GROQ_API_KEY` |
+| Cost or key | None | Groq free tier (rate-limited), same key as the LLM |
+| Browsers | Chrome and Edge (Safari partly, Firefox not at all) | Any browser that can record audio (`MediaRecorder`) |
+| Where the audio goes | To the browser maker's speech service (Google for Chrome, Microsoft for Edge) | Recorded in the browser, sent to this server, then to Groq. Not stored |
+| Languages | `en-IN` and `hi-IN`; Hinglish uses `en-IN` | `en` and `hi`; Hinglish lets Whisper detect the language, with a hint to write Hindi in Roman script |
+| Quality signal | The browser's confidence score, when it gives one | Whisper's `no_speech_prob`, `avg_logprob` and `compression_ratio` |
+
+If Whisper is selected but not configured (no key), the page falls back to the browser engine.
+If neither engine is available, the microphone button is disabled with an explanation, and typing
+still works.
+
+### What it handles
+
+- **Microphone blocked or missing**: a clear message saying how to allow it, or to type instead.
+- **Silence**: after about 8–10 seconds with nothing heard, it stops and says so. The Whisper
+  engine does not upload a silent recording at all.
+- **Poor quality**: a low-confidence result, or a known Whisper "phantom" phrase such as
+  "Thank you for watching", is still placed in the box but with a warning to check it, repeat it
+  or type.
+- **Long input**: recordings stop at 60 seconds, and transcripts are cut to the 1,000-character
+  message limit with a note.
+- **Recognition or network failure**: a plain message, and the microphone is ready to try again.
+
+### Limitations
+
+- **Hinglish recognition is best effort.** Neither engine has a dedicated Hinglish mode. Expect
+  mixed scripts, and English words written in Devanagari (or the reverse). Editing the transcript
+  is the safety net.
+- The browser engine needs an internet connection, and the page must be served from `localhost`
+  or `https` (browsers block the microphone on plain `http` elsewhere).
+- Accuracy drops with background noise, strong accents and very short or very long clips.
+- Company names and email addresses are the most common mistakes. Always check them before
+  sending, especially for support tickets.
+
+### Manual voice checklist
+
+Automated tests cover the logic with simulated speech, but recognition quality can only be judged
+with a real microphone. Try these on Chrome at http://localhost:8000:
+
+| Try | Expected |
+|---|---|
+| English: "Show AI internships for the 2027 batch" | Transcript in the box; sending gives the same answer as typing it |
+| Hindi (selector on हिन्दी): "प्लेसमेंट के लिए कौन से दस्तावेज़ चाहिए?" | Devanagari transcript; reply in Hindi |
+| Hinglish: "2027 batch ke liye AI internship batao" | Usable transcript (script may vary); edit if needed |
+| Speak with a fan or music in the background | Transcript, possibly with a "please check" warning |
+| Click the mic and stay silent | "I didn't hear anything…" after about 10 seconds |
+| Block the microphone in the address bar, then click the mic | "Microphone access is blocked…" |
+| Talk for over a minute | Stops at 60 seconds, keeps what was heard |
+| Turn off Wi-Fi and use the browser engine | "Speech recognition couldn't reach its service…" |
+
 ## Project structure
 
 ```text
 backend/app/
   main.py      app factory: settings, database, error handlers, routers, static frontend
-  api/         HTTP routes (/api/health, /api/chat, /api/tickets, /api/placements, /api/faqs)
+  api/         HTTP routes (/api/health, /api/chat, /api/stt, /api/tickets, /api/placements, /api/faqs)
   core/        configuration (.env), error handling, logging, privacy helpers
   database/    SQLAlchemy engine, session, table creation
   models/      ORM models (Ticket)
@@ -187,9 +255,10 @@ backend/app/
   schemas/     Pydantic request/response models
   services/    business logic: agent loop, LLM providers (llm/), session memory,
                language detection, ticket service, confirmation check, placement and FAQ
-               search, JSON data loader
+               search, JSON data loader, Whisper speech-to-text (stt.py)
   tools/       tool registry, knowledge tools and ticket tools (the only actions the LLM can request)
-frontend/      index.html (served at /), css/ and js/ (served under /static)
+frontend/      index.html (served at /), css/ and js/ (served under /static);
+               js/stt.js holds the microphone and speech-recognition logic
 data/          placement_records.json and faqs.json (DEMO DATA); runtime SQLite database (git-ignored)
 scripts/       validate_data.py: check the knowledge files
 tests/         pytest suite
@@ -206,6 +275,8 @@ All settings live in `.env` (see `.env.example`). `.env` is git-ignored: never c
 | `GROQ_API_KEY` / `GEMINI_API_KEY` | your key | *(empty)* |
 | `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` / `LLM_TIMEOUT_SECONDS` | tuning | `0.2` / `1024` / `20` |
 | `STT_PROVIDER` | `browser`, `groq_whisper` | `browser` |
+| `STT_MODEL` | Groq speech model, e.g. `whisper-large-v3` or `whisper-large-v3-turbo` | `whisper-large-v3` |
+| `STT_TIMEOUT_SECONDS` / `STT_BASE_URL` | Whisper tuning / endpoint override | `30` / Groq's endpoint |
 | `DATABASE_URL` | SQLAlchemy URL | `data/campusconnect.db` |
 | `ALLOWED_EMAIL_DOMAINS` | comma-separated domains | *(empty = any)* |
 | `PLACEMENT_DATA_FILE` / `FAQ_DATA_FILE` | path to a JSON file | `data/placement_records.json` / `data/faqs.json` |

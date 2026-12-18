@@ -10,7 +10,8 @@ class LLMStatus(BaseModel):
 
 
 class STTStatus(BaseModel):
-    provider: str
+    provider: str  # "browser" (Web Speech API in the page) or "groq_whisper" (upload to /api/stt)
+    ready: bool
 
 
 class DatabaseStatus(BaseModel):
@@ -24,6 +25,7 @@ class KnowledgeStatus(BaseModel):
 
 class Limits(BaseModel):
     max_message_chars: int
+    max_recording_seconds: int
 
 
 class HealthResponse(BaseModel):

@@ -14,8 +14,8 @@ def test_health_ok(client):
     assert body["version"] == __version__
     assert body["database"] == {"ready": True}
     assert body["llm"] == {"provider": "mock", "model": "", "ready": True}
-    assert body["stt"] == {"provider": "browser"}
-    assert body["limits"]["max_message_chars"] == 1000
+    assert body["stt"] == {"provider": "browser", "ready": True}
+    assert body["limits"] == {"max_message_chars": 1000, "max_recording_seconds": 60}
     assert body["warnings"] == []
 
 

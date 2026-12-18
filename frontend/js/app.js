@@ -8,8 +8,9 @@
 // from the AI's wording: a "Ticket created" card only appears when the database returned a ticket.
 
 import { clearSession, getHealth, sendChat } from "./api.js";
+import { VOICE_LANGUAGES, chooseEngine, listen } from "./stt.js";
 
-const STORAGE_KEYS = { session: "cc.sessionId", history: "cc.history" };
+const STORAGE_KEYS = { session: "cc.sessionId", history: "cc.history", voiceLang: "cc.voiceLang" };
 const MAX_STORED_MESSAGES = 100;
 const HEALTH_INTERVAL_MS = 30000;
 const WELCOME_TEXT =
@@ -28,6 +29,13 @@ const els = {
   statusLabel: document.querySelector("#status-pill .status-label"),
   statusDetail: document.querySelector("#status-pill .status-detail"),
   chips: Array.from(document.querySelectorAll(".chip")),
+  mic: document.getElementById("mic-btn"),
+  voiceLang: document.getElementById("voice-lang"),
+  voicePanel: document.getElementById("voice-panel"),
+  voiceState: document.getElementById("voice-state"),
+  voiceTranscript: document.getElementById("voice-transcript"),
+  voiceStop: document.getElementById("voice-stop"),
+  voiceCancel: document.getElementById("voice-cancel"),
 };
 
 // What the Yes / No buttons send. Kept in the conversation's language so the reply stays in it too.
@@ -49,6 +57,10 @@ const state = {
   // [{ role: "user" | "assistant" | "system", text, ts }] or [{ role: "card", kind, data, ts }]
   busy: false,
   maxChars: Number(els.input.maxLength) || 1000,
+  inputMode: "text", // becomes "voice" when the message box holds a speech transcript
+  stt: null, // { provider, ready } from /api/health
+  maxRecordingSeconds: 60,
+  voice: { phase: "idle", session: null, cancelled: false }, // phase: idle | listening | processing
 };
 
 // ---------- storage (sessionStorage can throw in some privacy modes) ----------
@@ -167,7 +179,7 @@ function renderCard({ kind, data }) {
 function updateConfirmButtons() {
   const cards = els.log.querySelectorAll(".action-card--confirm");
   const last = state.history[state.history.length - 1];
-  const answerable = !state.busy && last?.role === "card" && last.kind === "confirm";
+  const answerable = !state.busy && !voiceActive() && last?.role === "card" && last.kind === "confirm";
   cards.forEach((card, index) => {
     const active = answerable && index === cards.length - 1;
     card.querySelectorAll("button").forEach((b) => { b.disabled = !active; });
@@ -209,15 +221,27 @@ function showResult(data) {
   if (data.pending_ticket) addCard("confirm", { ...data.pending_ticket, language: data.language });
 }
 
+function voiceActive() {
+  return state.voice.phase !== "idle";
+}
+
+// One place decides what is clickable: nothing can be sent while a reply is pending or the
+// microphone is in use.
+function refreshControls() {
+  const locked = state.busy || voiceActive();
+  els.send.disabled = locked;
+  els.input.disabled = state.busy;
+  els.chips.forEach((chip) => { chip.disabled = locked; });
+  updateMicButton();
+  updateConfirmButtons();
+}
+
 function setBusy(busy) {
   state.busy = busy;
-  els.send.disabled = busy;
-  els.input.disabled = busy;
-  els.chips.forEach((chip) => { chip.disabled = busy; });
   els.typing.hidden = !busy;
   els.log.setAttribute("aria-busy", String(busy));
   if (busy) els.log.scrollTop = els.log.scrollHeight;
-  updateConfirmButtons();
+  refreshControls();
 }
 
 function setStatus(kind, label, detail = "") {
@@ -247,14 +271,17 @@ async function refreshHealth() {
       state.maxChars = health.limits.max_message_chars;
       els.input.maxLength = state.maxChars;
     }
+    if (health.limits?.max_recording_seconds) state.maxRecordingSeconds = health.limits.max_recording_seconds;
+    state.stt = health.stt || null;
   } catch {
     setStatus("offline", "Server offline");
   }
+  updateMicButton();
 }
 
-async function submitMessage(rawText) {
+async function submitMessage(rawText, inputMode = "text") {
   const text = rawText.trim();
-  if (state.busy || !text) return; // ignore empty input and double submissions
+  if (state.busy || voiceActive() || !text) return; // ignore empty input, double submissions, and sends mid-recording
   if (text.length > state.maxChars) {
     addMessage("system", `Your message is too long. Please keep it under ${state.maxChars} characters.`);
     return;
@@ -262,11 +289,13 @@ async function submitMessage(rawText) {
 
   addMessage("user", text);
   els.input.value = "";
+  state.inputMode = "text";
+  hideVoicePanel();
   autoGrow();
   setBusy(true);
 
   try {
-    const data = await sendChat(state.sessionId, text);
+    const data = await sendChat(state.sessionId, text, inputMode);
     showResult(data);
   } catch (err) {
     addMessage("system", err.message || "Something went wrong. Please try again.");
@@ -279,6 +308,7 @@ async function submitMessage(rawText) {
 
 function clearConversation() {
   if (state.busy) return;
+  if (voiceActive()) cancelVoice();
   const hasMessages = state.history.some((m) => m.role === "user");
   if (hasMessages && !window.confirm("Clear this conversation?")) return;
 
@@ -292,21 +322,152 @@ function clearConversation() {
   els.input.focus();
 }
 
+// ---------- voice input ----------
+
+function currentEngine() {
+  return chooseEngine(state.stt);
+}
+
+function updateMicButton() {
+  const engine = currentEngine();
+  const listening = state.voice.phase === "listening";
+  els.mic.classList.toggle("mic-btn--active", listening);
+  els.mic.setAttribute("aria-pressed", String(listening));
+  els.mic.setAttribute("aria-label", listening ? "Stop voice input" : "Start voice input");
+
+  if (!window.isSecureContext) {
+    els.mic.disabled = true;
+    els.mic.title = "Voice input only works on https:// or http://localhost.";
+  } else if (!engine) {
+    els.mic.disabled = true;
+    els.mic.title = "Voice input isn't supported in this browser. Please use Chrome or Edge, or type.";
+  } else {
+    els.mic.disabled = state.busy || state.voice.phase === "processing";
+    els.mic.title = listening ? "Stop and keep what you said" : "Speak your question";
+  }
+}
+
+function showVoicePanel({ kind, stateText, transcript = "" }) {
+  els.voicePanel.hidden = false;
+  els.voicePanel.className = `voice-panel voice-panel--${kind}`; // listening | processing | info | warning | error
+  els.voiceState.textContent = stateText;
+  els.voiceTranscript.textContent = transcript;
+  els.voiceTranscript.hidden = !transcript;
+  els.voiceStop.hidden = kind !== "listening";
+  els.voiceCancel.textContent = kind === "listening" || kind === "processing" ? "Cancel" : "Close";
+}
+
+function hideVoicePanel() {
+  els.voicePanel.hidden = true;
+}
+
+async function startVoice() {
+  const engine = currentEngine();
+  if (!engine || state.busy || voiceActive()) return;
+  const language = els.voiceLang.value;
+  const label = VOICE_LANGUAGES[language]?.label || "English";
+
+  state.voice = { phase: "listening", session: null, cancelled: false };
+  refreshControls();
+  showVoicePanel({ kind: "listening", stateText: `Listening… speak in ${label}. I'll stop when you pause.` });
+
+  const session = listen({
+    engine,
+    language,
+    maxSeconds: state.maxRecordingSeconds,
+    onInterim: (text) => {
+      els.voiceTranscript.hidden = !text;
+      els.voiceTranscript.textContent = text;
+    },
+    onSpeech: () => els.voicePanel.classList.add("voice-panel--hearing"),
+    onProcessing: () => {
+      state.voice.phase = "processing";
+      refreshControls();
+      showVoicePanel({ kind: "processing", stateText: "Transcribing what you said…" });
+    },
+  });
+  state.voice.session = session;
+
+  try {
+    const result = await session.result;
+    if (!state.voice.cancelled) useTranscript(result);
+  } catch (err) {
+    if (err.code === "aborted" || state.voice.cancelled) hideVoicePanel();
+    else showVoicePanel({ kind: "error", stateText: err.message });
+  } finally {
+    state.voice = { phase: "idle", session: null, cancelled: false };
+    refreshControls();
+  }
+}
+
+function useTranscript({ text, confidence, warning }) {
+  if (confidence === "none" || !text) {
+    showVoicePanel({ kind: "warning", stateText: warning || "I didn't hear anything. Please try again, or type your question." });
+    return;
+  }
+  const existing = els.input.value.trim();
+  let combined = existing ? `${existing} ${text}` : text;
+  let note = warning;
+  if (combined.length > state.maxChars) {
+    combined = combined.slice(0, state.maxChars);
+    note = `Your message was long, so it was cut to ${state.maxChars} characters. Please check it.`;
+  }
+  els.input.value = combined;
+  state.inputMode = "voice";
+  autoGrow();
+  els.input.focus();
+  els.input.setSelectionRange(combined.length, combined.length);
+
+  if (confidence === "low") {
+    showVoicePanel({ kind: "warning", stateText: warning || "I may not have heard that correctly. Please check the text, edit it, or try again." });
+  } else {
+    showVoicePanel({ kind: "info", stateText: note || "Check the text in the message box, edit it if needed, then press Send." });
+  }
+}
+
+function stopVoice() {
+  state.voice.session?.stop();
+}
+
+function cancelVoice() {
+  if (!voiceActive()) return;
+  state.voice.cancelled = true;
+  state.voice.session?.cancel();
+  hideVoicePanel();
+}
+
 // ---------- wiring ----------
 
 els.form.addEventListener("submit", (event) => {
   event.preventDefault();
-  submitMessage(els.input.value);
+  submitMessage(els.input.value, state.inputMode);
 });
 
 els.input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
-    submitMessage(els.input.value);
+    submitMessage(els.input.value, state.inputMode);
   }
 });
 
-els.input.addEventListener("input", autoGrow);
+els.input.addEventListener("input", () => {
+  autoGrow();
+  if (!els.input.value.trim()) state.inputMode = "text"; // the transcript was deleted: it's typed text now
+});
+
+els.mic.addEventListener("click", () => {
+  if (state.voice.phase === "listening") stopVoice();
+  else startVoice();
+});
+els.voiceStop.addEventListener("click", stopVoice);
+els.voiceCancel.addEventListener("click", () => (voiceActive() ? cancelVoice() : hideVoicePanel()));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && voiceActive()) cancelVoice();
+});
+els.voiceLang.value = (() => { try { return localStorage.getItem(STORAGE_KEYS.voiceLang); } catch { return null; } })() || "en";
+els.voiceLang.addEventListener("change", () => {
+  try { localStorage.setItem(STORAGE_KEYS.voiceLang, els.voiceLang.value); } catch { /* not saved */ }
+});
 els.clear.addEventListener("click", clearConversation);
 els.chips.forEach((chip) => {
   chip.addEventListener("click", () => submitMessage(chip.dataset.example || chip.textContent));
@@ -314,5 +475,6 @@ els.chips.forEach((chip) => {
 
 loadState();
 renderAll();
+updateMicButton();
 refreshHealth();
 setInterval(refreshHealth, HEALTH_INTERVAL_MS);

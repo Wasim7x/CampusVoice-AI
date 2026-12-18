@@ -46,8 +46,12 @@ class Settings(BaseSettings):
     llm_max_tokens: int = Field(default=1024, ge=64, le=4096)
     llm_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
 
-    # Speech-to-text provider (used from Stage 6).
+    # Speech-to-text. "browser" = the browser's own Web Speech API (no key, Chrome/Edge).
+    # "groq_whisper" = audio is sent to this server, which transcribes it with Groq Whisper.
     stt_provider: STTProvider = "browser"
+    stt_model: str = "whisper-large-v3"
+    stt_base_url: str = ""  # optional override; blank = Groq's standard endpoint
+    stt_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
 
     # Database. Absolute default path, so the app finds the same file from any working directory.
     database_url: str = DEFAULT_DATABASE_URL
@@ -74,6 +78,13 @@ class Settings(BaseSettings):
             return True
         return self.api_key_for(self.llm_provider) is not None and bool(self.llm_model.strip())
 
+    @property
+    def stt_ready(self) -> bool:
+        """Browser STT needs nothing from the server; Whisper needs the Groq key and a model."""
+        if self.stt_provider == "browser":
+            return True
+        return self.groq_api_key is not None and bool(self.stt_model.strip())
+
     def config_warnings(self) -> list[str]:
         """Human-readable setup problems. Names variables only; never includes values."""
         warnings: list[str] = []
@@ -85,6 +96,8 @@ class Settings(BaseSettings):
                 warnings.append("LLM_MODEL is not set.")
         if self.stt_provider == "groq_whisper" and self.groq_api_key is None:
             warnings.append("STT_PROVIDER is 'groq_whisper' but GROQ_API_KEY is not set.")
+        if self.stt_provider == "groq_whisper" and not self.stt_model.strip():
+            warnings.append("STT_PROVIDER is 'groq_whisper' but STT_MODEL is empty.")
         return warnings
 
 

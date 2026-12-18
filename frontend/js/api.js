@@ -13,16 +13,19 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function request(path, { method = "GET", body, rawBody, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
   try {
+    // rawBody (a Blob, e.g. a recording) is sent as-is with its own content type.
+    const headers = rawBody ? { "Content-Type": rawBody.type || "application/octet-stream" }
+      : body === undefined ? undefined : { "Content-Type": "application/json" };
     response = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers,
+      body: rawBody || (body === undefined ? undefined : JSON.stringify(body)),
       signal: controller.signal,
     });
   } catch (err) {
@@ -55,11 +58,20 @@ export function getHealth() {
 // The AI reply can take a while (LLM call + one retry on the server), so allow more time than usual.
 const CHAT_TIMEOUT_MS = 50000;
 
-export function sendChat(sessionId, message) {
+export function sendChat(sessionId, message, inputMode = "text") {
   return request("/api/chat", {
     method: "POST",
-    body: { session_id: sessionId, message },
+    body: { session_id: sessionId, message, input_mode: inputMode },
     timeoutMs: CHAT_TIMEOUT_MS,
+  });
+}
+
+// Upload a recording for server-side transcription (only used when STT_PROVIDER=groq_whisper).
+export function transcribeAudio(blob, language) {
+  return request(`/api/stt?language=${encodeURIComponent(language)}`, {
+    method: "POST",
+    rawBody: blob,
+    timeoutMs: 40000,
   });
 }
 

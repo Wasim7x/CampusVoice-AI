@@ -26,6 +26,9 @@
 *::before,
 *::after { box-sizing: border-box; }
 
+/* The hidden attribute must win over component display rules such as .btn { display: inline-flex }. */
+[hidden] { display: none !important; }
+
 html, body { height: 100%; }
 
 body {
@@ -288,12 +291,66 @@ button, textarea { font: inherit; color: inherit; }
 .send-btn { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
 .send-btn:not(:disabled):hover { background: var(--color-primary-hover); }
 
+.composer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0 1rem 0.7rem;
+}
 .composer-hint {
   margin: 0;
-  padding: 0 1rem 0.7rem;
   font-size: 0.75rem;
   color: var(--color-muted);
 }
+.voice-lang { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--color-muted); }
+.voice-lang select {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--color-text);
+  padding: 0.15rem 0.35rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+.voice-lang select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+
+/* Microphone: red and pulsing while listening */
+.mic-btn--active {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #fff;
+  animation: mic-pulse 1.4s ease-out infinite;
+}
+@keyframes mic-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(180, 35, 24, 0.45); }
+  100% { box-shadow: 0 0 0 12px rgba(180, 35, 24, 0); }
+}
+
+/* Voice panel: what the microphone is doing, the live transcript, and any problem */
+.voice-panel {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 1rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-soft);
+  font-size: 0.9rem;
+}
+.voice-body { flex: 1; min-width: 0; }
+.voice-state { margin: 0; }
+.voice-transcript { margin: 0.25rem 0 0; color: var(--color-muted); font-style: italic; overflow-wrap: anywhere; }
+.voice-indicator { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--color-muted); }
+.voice-panel--listening .voice-indicator { background: var(--color-danger); animation: blink 1s infinite; }
+.voice-panel--hearing .voice-indicator { animation-duration: 0.5s; }
+.voice-panel--processing .voice-indicator { background: var(--color-primary); animation: blink 0.8s infinite; }
+.voice-panel--info .voice-indicator { background: var(--color-success); }
+.voice-panel--warning { background: var(--color-warning-soft); }
+.voice-panel--warning .voice-indicator { background: #9a6700; }
+.voice-panel--error { background: var(--color-danger-soft); color: var(--color-danger); }
+.voice-panel--error .voice-indicator { background: var(--color-danger); }
 
 /* ---------- Side panel ---------- */
 
@@ -347,5 +404,5 @@ button, textarea { font: inherit; color: inherit; }
   .status-detail { display: none; }
   .btn span { display: none; }
   .composer-hint { display: none; }
-  .composer { padding-bottom: 0.75rem; }
+  .voice-panel { margin: 0 0.75rem; flex-wrap: wrap; }
 }

@@ -23,14 +23,28 @@ LANGUAGE_HINTS: dict[Language, str] = {
 }
 
 
+INPUT_HINTS = {
+    "text": "The student typed their latest message.",
+    "voice": (
+        "The student's latest message came from speech recognition, so it may contain mistakes, "
+        "especially in names, email addresses, ticket IDs and Hinglish words. If something important "
+        "is unclear or looks wrong, ask them to repeat it or type it. Spoken emails may look like "
+        "\"name dot surname at gmail dot com\": turn that into a normal address and read it back."
+    ),
+}
+
+
 def load_system_template(path: Path = PROMPT_FILE) -> Template:
     return Template(path.read_text(encoding="utf-8"))
 
 
-def build_system_prompt(template: Template, *, today: date, language: Language, capabilities: str) -> str:
+def build_system_prompt(
+    template: Template, *, today: date, language: Language, capabilities: str, input_mode: str = "text"
+) -> str:
     # substitute() (not safe_substitute) fails loudly if the template and code drift apart.
     return template.substitute(
         today=today.strftime("%d %B %Y"),
         language_hint=LANGUAGE_HINTS[language],
+        input_hint=INPUT_HINTS[input_mode],
         capabilities=capabilities,
     )

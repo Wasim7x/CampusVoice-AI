@@ -7,6 +7,7 @@ from app.api.deps import get_app_settings
 from app.core.config import Settings
 from app.database.session import database_is_reachable
 from app.schemas.chat import MAX_MESSAGE_CHARS
+from app.services.stt import MAX_RECORDING_SECONDS
 from app.schemas.health import (
     DatabaseStatus,
     HealthResponse,
@@ -42,8 +43,8 @@ def health(request: Request, settings: Annotated[Settings, Depends(get_app_setti
         environment=settings.app_env,
         database=DatabaseStatus(ready=db_ready),
         llm=LLMStatus(provider=settings.llm_provider, model=settings.llm_model, ready=settings.llm_ready),
-        stt=STTStatus(provider=settings.stt_provider),
+        stt=STTStatus(provider=settings.stt_provider, ready=settings.stt_ready),
         knowledge=KnowledgeStatus(placement_records=placement_count, faqs=faq_count),
-        limits=Limits(max_message_chars=MAX_MESSAGE_CHARS),
+        limits=Limits(max_message_chars=MAX_MESSAGE_CHARS, max_recording_seconds=MAX_RECORDING_SECONDS),
         warnings=warnings,
     )

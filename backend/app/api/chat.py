@@ -18,7 +18,7 @@ def chat(
 ) -> ChatResponse:
     """One conversation turn. Provider failures become a 503 with a student-safe message."""
     with sessions.turn(request.session_id) as session:
-        result = agent.run_turn(session, request.message)
+        result = agent.run_turn(session, request.message, input_mode=request.input_mode)
     return ChatResponse(
         session_id=request.session_id,
         reply=result.reply,

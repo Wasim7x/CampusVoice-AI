@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api import chat, health, knowledge, tickets
+from app.api import chat, health, knowledge, stt, tickets
 from app.core.config import FRONTEND_DIR, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -37,6 +37,7 @@ from app.services.llm import create_llm_provider
 from app.services.placement_service import PlacementService
 from app.services.prompt_builder import load_system_template
 from app.services.session_store import SessionStore
+from app.services.stt import create_stt_service
 from app.tools.knowledge_tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
 from app.tools.ticket_tools import register_ticket_tools
@@ -53,7 +54,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup: create the database tables and load the knowledge files.
-    Shutdown: close DB and LLM HTTP connections."""
+    Shutdown: close DB, LLM and STT HTTP connections."""
     engine = app.state.engine
     init_db(engine)
     logger.info("Database ready (%s: %s)", engine.url.get_backend_name(), engine.url.database or "in-memory")
@@ -64,9 +65,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     yield
     engine.dispose()
-    close_llm = getattr(app.state.llm, "close", None)
-    if callable(close_llm):
-        close_llm()
+    for client in (app.state.llm, app.state.stt):
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -96,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_knowledge_tools(app.state.tool_registry, app.state.placements, app.state.faqs)
     register_ticket_tools(app.state.tool_registry, app.state.session_factory, settings.allowed_email_domain_list)
     app.state.sessions = SessionStore()
+    app.state.stt = create_stt_service(settings)  # server-side transcription; unused in browser mode
     app.state.system_template = load_system_template()
 
     register_exception_handlers(app)
@@ -103,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chat.router, prefix="/api")
     app.include_router(tickets.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
+    app.include_router(stt.router, prefix="/api")
 
     if FRONTEND_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
@@ -115,9 +119,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning("Frontend directory not found at %s; serving the API only.", FRONTEND_DIR)
 
     logger.info(
-        "CampusConnect %s ready (env=%s, llm=%s, model=%s, llm_ready=%s, stt=%s)",
+        "CampusConnect %s ready (env=%s, llm=%s, model=%s, llm_ready=%s, stt=%s, stt_ready=%s)",
         __version__, settings.app_env, settings.llm_provider, settings.llm_model or "-",
-        settings.llm_ready, settings.stt_provider,
+        settings.llm_ready, settings.stt_provider, settings.stt_ready,
     )
     for warning in settings.config_warnings():
         logger.warning("Config: %s", warning)

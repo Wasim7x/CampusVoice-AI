@@ -84,19 +84,19 @@ class Agent:
         self.today = today
         self.max_tool_rounds = max_tool_rounds
 
-    def run_turn(self, session: ConversationSession, user_text: str) -> AgentResult:
+    def run_turn(self, session: ConversationSession, user_text: str, input_mode: str = "text") -> AgentResult:
         turn = session.turns + 1
         session.expire_pending(turn)
         pending_before = session.pending_ticket
         try:
-            return self._run_turn(session, user_text, turn)
+            return self._run_turn(session, user_text, turn, input_mode)
         except Exception:
             # The turn failed (e.g. the LLM became unavailable), so the student never saw its reply.
             # Restore the draft as it was, so a confirmation question they never saw can't be answered.
             session.pending_ticket = pending_before
             raise
 
-    def _run_turn(self, session: ConversationSession, user_text: str, turn: int) -> AgentResult:
+    def _run_turn(self, session: ConversationSession, user_text: str, turn: int, input_mode: str) -> AgentResult:
         language = detect_language(user_text)
         system = ChatMessage(
             role="system",
@@ -105,6 +105,7 @@ class Agent:
                 today=self.today(),
                 language=language,
                 capabilities=self.registry.capability_text(),
+                input_mode=input_mode,
             ),
         )
         new_messages: list[ChatMessage] = [ChatMessage(role="user", content=user_text)]
@@ -146,8 +147,8 @@ class Agent:
         new_messages.append(ChatMessage(role="assistant", content=reply))
         session.commit_turn(new_messages)
         logger.info(
-            "Turn %d done (language=%s, tools=%s)",
-            session.turns, language, [e.tool for e in events] or "none",
+            "Turn %d done (language=%s, input=%s, tools=%s)",
+            session.turns, language, input_mode, [e.tool for e in events] or "none",
         )
         pending = session.pending_ticket
         pending_summary = None

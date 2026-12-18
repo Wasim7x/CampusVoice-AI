@@ -11,6 +11,9 @@ class ChatRequest(BaseModel):
     # The backend uses it to keep each student's conversation history separate.
     session_id: str = Field(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN)
     message: str
+    # "voice" when the text came from speech recognition (the student may have corrected it).
+    # Same pipeline either way; the agent is only told that recognition mistakes are possible.
+    input_mode: Literal["text", "voice"] = "text"
 
     @field_validator("message")
     @classmethod
