@@ -1,0 +1,308 @@
+/* CampusConnect: base styles (Stage 1). Plain CSS with custom properties; no framework. */
+
+:root {
+  --color-bg: #f4f5fb;
+  --color-surface: #ffffff;
+  --color-border: #e3e5ef;
+  --color-text: #1d2033;
+  --color-muted: #646a85;
+  --color-primary: #4338ca;
+  --color-primary-hover: #3730a3;
+  --color-primary-soft: #eef0ff;
+  --color-success: #15803d;
+  --color-success-soft: #e8f6ee;
+  --color-danger: #b42318;
+  --color-danger-soft: #fdecea;
+  --color-warning-soft: #fff6e0;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 2px rgba(20, 24, 60, 0.06);
+  --shadow-md: 0 6px 24px rgba(20, 24, 60, 0.08);
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Nirmala UI", sans-serif;
+}
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+
+button, textarea { font: inherit; color: inherit; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- App shell ---------- */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.brand { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.brand-mark { flex: none; border-radius: 10px; }
+.brand-text { min-width: 0; }
+.brand-name {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.brand-tagline { margin: 0; font-size: 0.85rem; color: var(--color-muted); }
+
+.topbar-actions { flex: none; display: flex; align-items: center; gap: 0.75rem; }
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--color-primary-soft);
+  color: var(--color-muted);
+}
+.status-pill::before {
+  content: "";
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.status-pill--online { background: var(--color-success-soft); color: var(--color-success); }
+.status-pill--offline { background: var(--color-danger-soft); color: var(--color-danger); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.btn-ghost:hover { background: var(--color-bg); }
+
+.layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 1.25rem;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem;
+}
+
+/* ---------- Chat panel ---------- */
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+
+.chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  scroll-behavior: smooth;
+}
+
+.msg { display: flex; flex-direction: column; max-width: 78%; }
+.msg--user { align-self: flex-end; align-items: flex-end; }
+.msg--assistant, .msg--system { align-self: flex-start; align-items: flex-start; }
+
+.msg-bubble {
+  padding: 0.7rem 0.95rem;
+  border-radius: var(--radius-lg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg--user .msg-bubble {
+  background: var(--color-primary);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+.msg--assistant .msg-bubble {
+  background: var(--color-primary-soft);
+  border-bottom-left-radius: 4px;
+}
+.msg--system .msg-bubble {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: 0.92rem;
+}
+
+.msg-meta {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+}
+
+/* Typing indicator */
+.typing {
+  display: flex;
+  gap: 0.3rem;
+  align-self: flex-start;
+  margin: 0 1.25rem 0.5rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-lg);
+  background: var(--color-primary-soft);
+}
+.typing[hidden] { display: none; }
+.typing span {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  opacity: 0.35;
+  animation: blink 1.2s infinite ease-in-out;
+}
+.typing span:nth-child(2) { animation-delay: 0.2s; }
+.typing span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes blink { 0%, 80%, 100% { opacity: 0.35; } 40% { opacity: 1; } }
+
+/* Composer */
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem 0.35rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.message-input {
+  flex: 1;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  resize: none;
+  background: var(--color-bg);
+}
+.message-input:focus { outline: 2px solid var(--color-primary); outline-offset: 1px; background: #fff; }
+.message-input:disabled { opacity: 0.7; }
+
+.icon-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px; height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+.icon-btn:disabled { cursor: not-allowed; opacity: 0.45; }
+.icon-btn:focus-visible, .btn:focus-visible, .chip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.send-btn { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
+.send-btn:not(:disabled):hover { background: var(--color-primary-hover); }
+
+.composer-hint {
+  margin: 0;
+  padding: 0 1rem 0.7rem;
+  font-size: 0.75rem;
+  color: var(--color-muted);
+}
+
+/* ---------- Side panel ---------- */
+
+.side-panel { display: flex; flex-direction: column; gap: 1rem; overflow-y: auto; }
+
+.card {
+  padding: 1rem 1.1rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.card h2 { margin: 0 0 0.6rem; font-size: 0.95rem; }
+.card p { margin: 0; font-size: 0.88rem; }
+.card-note { background: var(--color-warning-soft); }
+
+.capabilities { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; color: var(--color-muted); }
+.capabilities li + li { margin-top: 0.35rem; }
+
+.examples { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chip {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-align: left;
+}
+.chip:hover:not(:disabled) { border-color: var(--color-primary); color: var(--color-primary); }
+.chip:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 900px) {
+  /* minmax(0, 1fr) + min-width: 0 stop the one-line chip row from stretching the page wider than the screen. */
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); padding: 0.75rem; gap: 0.75rem; }
+  .side-panel { order: -1; overflow: visible; min-width: 0; }
+  .card-capabilities, .card-note { display: none; }
+  .side-panel .card { padding: 0.6rem 0.75rem; }
+  .side-panel .card h2 { display: none; }
+  .examples { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .chip { white-space: nowrap; }
+  .msg { max-width: 90%; }
+}
+
+@media (max-width: 560px) {
+  .topbar { padding: 0.6rem 0.75rem; }
+  .brand-tagline { display: none; }
+  .brand-mark { width: 32px; height: 32px; }
+  .status-detail { display: none; }
+  .btn span { display: none; }
+  .composer-hint { display: none; }
+  .composer { padding-bottom: 0.75rem; }
+}

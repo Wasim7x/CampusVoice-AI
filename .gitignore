@@ -220,4 +220,11 @@ marimo/_lsp/
 __marimo__/
 
 # Streamlit
-.streamlit/secrets.toml
+PROJECT_PLAN.md
+
+# --- CampusConnect ---
+# Runtime SQLite databases (created by the app; never committed)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3

@@ -1,0 +1,73 @@
+"""Application configuration.
+
+All settings come from environment variables or the project-root `.env` file, never from
+hard-coded values in the code. `pydantic-settings` validates them at startup, so a typo such as
+LLM_PROVIDER=grok fails immediately with a clear error instead of breaking later at runtime.
+
+API keys are stored as `SecretStr`, which prints as '**********' in logs and tracebacks. The real
+value is only read where it is needed, via `.get_secret_value()`.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/app/core/config.py -> parents: [0]=core, [1]=app, [2]=backend, [3]=project root
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
+
+LLMProvider = Literal["mock", "groq", "gemini"]
+STTProvider = Literal["browser", "groq_whisper"]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,  # `GROQ_API_KEY=` (blank) is treated as "not set"
+        extra="ignore",         # unrelated variables in .env do not crash the app
+    )
+
+    app_env: Literal["development", "test", "production"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # LLM: provider and model are configuration, never hard-coded in the agent.
+    llm_provider: LLMProvider = "mock"
+    llm_model: str = ""
+    groq_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+
+    # Speech-to-text provider (used from Stage 6).
+    stt_provider: STTProvider = "browser"
+
+    def _key_for(self, provider: str) -> SecretStr | None:
+        return {"groq": self.groq_api_key, "gemini": self.gemini_api_key}.get(provider)
+
+    @property
+    def llm_ready(self) -> bool:
+        """True when the selected LLM provider has everything it needs to run."""
+        if self.llm_provider == "mock":
+            return True
+        return self._key_for(self.llm_provider) is not None and bool(self.llm_model.strip())
+
+    def config_warnings(self) -> list[str]:
+        """Human-readable setup problems. Names variables only; never includes values."""
+        warnings: list[str] = []
+        if self.llm_provider != "mock":
+            key_name = f"{self.llm_provider.upper()}_API_KEY"
+            if self._key_for(self.llm_provider) is None:
+                warnings.append(f"LLM_PROVIDER is '{self.llm_provider}' but {key_name} is not set.")
+            if not self.llm_model.strip():
+                warnings.append("LLM_MODEL is not set.")
+        if self.stt_provider == "groq_whisper" and self.groq_api_key is None:
+            warnings.append("STT_PROVIDER is 'groq_whisper' but GROQ_API_KEY is not set.")
+        return warnings
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Settings are read once per process and reused."""
+    return Settings()

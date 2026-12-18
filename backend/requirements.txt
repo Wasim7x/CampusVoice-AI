@@ -1,0 +1,7 @@
+# CampusConnect runtime dependencies.
+# Versions are pinned to releases verified on Python 3.14 (Stage 1).
+# New dependencies are added only in the stage that needs them.
+
+fastapi==0.141.1          # web framework + request validation (brings pydantic and starlette)
+uvicorn==0.52.4           # ASGI server that runs the FastAPI app
+pydantic-settings==2.15.0 # typed settings loaded from environment variables and .env
