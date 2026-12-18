@@ -84,19 +84,34 @@ class Agent:
         self.today = today
         self.max_tool_rounds = max_tool_rounds
 
-    def run_turn(self, session: ConversationSession, user_text: str, input_mode: str = "text") -> AgentResult:
+    def run_turn(
+        self,
+        session: ConversationSession,
+        user_text: str,
+        input_mode: str = "text",
+        on_tool: Callable[[str], None] | None = None,
+    ) -> AgentResult:
+        """One conversation turn. `on_tool(name)` is called just before each tool runs, so the page
+        can show what is really happening ("Searching placement records…")."""
         turn = session.turns + 1
         session.expire_pending(turn)
         pending_before = session.pending_ticket
         try:
-            return self._run_turn(session, user_text, turn, input_mode)
+            return self._run_turn(session, user_text, turn, input_mode, on_tool)
         except Exception:
             # The turn failed (e.g. the LLM became unavailable), so the student never saw its reply.
             # Restore the draft as it was, so a confirmation question they never saw can't be answered.
             session.pending_ticket = pending_before
             raise
 
-    def _run_turn(self, session: ConversationSession, user_text: str, turn: int, input_mode: str) -> AgentResult:
+    def _run_turn(
+        self,
+        session: ConversationSession,
+        user_text: str,
+        turn: int,
+        input_mode: str,
+        on_tool: Callable[[str], None] | None,
+    ) -> AgentResult:
         language = detect_language(user_text)
         system = ChatMessage(
             role="system",
@@ -127,6 +142,8 @@ class Agent:
                     ChatMessage(role="assistant", content=response.content, tool_calls=response.tool_calls)
                 )
                 for call in response.tool_calls:
+                    if on_tool is not None:
+                        on_tool(call.name)
                     result = self.registry.execute(call, context)
                     events.append(ToolEventRecord(tool=call.name, ok=result.ok, data=result.data, error=result.error))
                     new_messages.append(

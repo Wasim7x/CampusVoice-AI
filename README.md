@@ -4,12 +4,13 @@ CampusConnect is a multilingual (English, Hindi, Hinglish) voice assistant for c
 It answers placement questions from a curated knowledge base, helps students raise support tickets,
 and speaks its answers back.
 
-> **Status: Stage 7, spoken replies.** Chat is answered by a configurable LLM (Groq or Gemini)
+> **Status: Stage 8, complete UI.** Chat is answered by a configurable LLM (Groq or Gemini)
 > with conversation memory and strict no-invention rules. The agent can search placement records
 > and FAQs, look up companies, raise support tickets (only after the student confirms) and check
 > ticket status, all through validated, registered tools. Students can speak their question (the
 > transcript goes into the message box to check and edit before sending) and hear the answer read
-> aloud. Without an API key the app runs in **mock mode**.
+> aloud. The page shows each step as it happens, the sources behind every placement answer, and a
+> direct ticket-status lookup. Without an API key the app runs in **mock mode**.
 
 ## Tech stack
 
@@ -58,6 +59,24 @@ because the page talks to the API on the same server.
 
 On macOS or Linux, replace `.venv\Scripts\python` with `.venv/bin/python`.
 
+## Using the app
+
+| On screen | What it does |
+|---|---|
+| Microphone button | Speak a question; the words appear in the box to check before sending |
+| Message box and send button | Type instead (Enter sends, Shift + Enter adds a line) |
+| Activity bar above the box | Says what is happening now: "Processing your question…", "Searching placement records…", "Creating your support ticket…", "Speaking the answer…" (with Stop). The tool steps are reported live by the server, not guessed |
+| **Sources** under an answer | The exact records or FAQs the answer was based on, with a Demo data / Verified badge, the source and the last-updated date |
+| Confirmation card | Shown before any ticket is created: Yes or No |
+| Ticket created / Ticket status cards | Built from the database record (with a Copy button for the ID), not from the AI's wording |
+| **Check a ticket** (side panel, or the "Check ticket status" example on a phone) | Looks a ticket up directly, without the AI |
+| Voice replies on/off, Reply speed, Listen / Stop | Spoken answers (see below) |
+| Clear chat | Starts a new conversation |
+
+While an answer is being prepared, Send, the microphone and the examples are disabled, so a
+question can't be sent twice. **Esc** cancels listening or stops speaking. Without speech support
+in the browser, the voice controls are disabled with an explanation and typing still works.
+
 ## Run tests
 
 ```powershell
@@ -73,6 +92,7 @@ Agent tests use a scripted fake LLM, so they need no API key or network.
 |--------|------|---------|
 | GET | `/api/health` | Server, database and provider status (never key values) |
 | POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice`; `speech_text` is the reply prepared for reading aloud |
+| POST | `/api/chat/stream` | The same turn, as newline-delimited JSON: a `{"type": "tool", "tool": ...}` line as each tool starts, then `{"type": "result", "data": ...}` (same body as `/api/chat`) or `{"type": "error", ...}`. Used by the page for live progress |
 | POST | `/api/stt?language=en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. Only when `STT_PROVIDER=groq_whisper` |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation (used by "Clear chat") |
 | POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat |
@@ -238,7 +258,7 @@ with a real microphone. Try these on Chrome at http://localhost:8000:
 | Hinglish: "2027 batch ke liye AI internship batao" | Usable transcript (script may vary); edit if needed |
 | Speak with a fan or music in the background | Transcript, possibly with a "please check" warning |
 | Click the mic and stay silent | "I didn't hear anything…" after about 10 seconds |
-| Block the microphone in the address bar, then click the mic | "Microphone access is blocked…" |
+| Block the microphone in the address bar, then click the mic | "Microphone permission is required…" |
 | Talk for over a minute | Stops at 60 seconds, keeps what was heard |
 | Turn off Wi-Fi and use the browser engine | "Speech recognition couldn't reach its service…" |
 
@@ -329,8 +349,10 @@ backend/app/
                search, JSON data loader, Whisper speech-to-text (stt.py), spoken
                copy of replies (speech_text.py)
   tools/       tool registry, knowledge tools and ticket tools (the only actions the LLM can request)
-frontend/      index.html (served at /), css/ and js/ (served under /static);
-               js/stt.js holds the microphone and speech recognition, js/tts.js the spoken replies
+frontend/      index.html (served at /), css/ and js/ (served under /static):
+               app.js page controller · api.js server calls (incl. the progress stream) ·
+               cards.js ticket cards and sources · format.js safe formatting of answers ·
+               stt.js microphone and speech recognition · tts.js spoken replies
 data/          placement_records.json and faqs.json (DEMO DATA); runtime SQLite database (git-ignored)
 scripts/       validate_data.py: check the knowledge files
 tests/         pytest suite

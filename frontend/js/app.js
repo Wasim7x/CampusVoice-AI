@@ -1,13 +1,16 @@
 // CampusConnect UI controller.
-// Responsibilities: render the conversation, send messages, show server status, clear the chat,
-// show action cards (ticket confirmation, created ticket), voice input and spoken replies.
-// Messages are inserted with textContent (never innerHTML), so text typed by a student cannot
-// inject HTML or scripts into the page.
+// Responsibilities: render the conversation, send messages, show what is happening (activity bar),
+// show server status, clear the chat, action cards (ticket confirmation, created ticket, ticket
+// status), sources under answers, the "Check a ticket" form, voice input and spoken replies.
+// Text is inserted with textContent or safe DOM building (format.js), never innerHTML, so text from
+// a student or the AI cannot inject HTML or scripts into the page.
 //
-// Action cards are built from the server's structured data (pending_ticket, tool events), never
+// Cards and sources are built from the server's structured data (pending_ticket, tool events), never
 // from the AI's wording: a "Ticket created" card only appears when the database returned a ticket.
 
-import { clearSession, getHealth, sendChat } from "./api.js";
+import { clearSession, getHealth, getTicketStatus, sendChat } from "./api.js";
+import { collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } from "./cards.js";
+import { renderRichText } from "./format.js";
 import { VOICE_LANGUAGES, chooseEngine, listen } from "./stt.js";
 import { SPEEDS, isSpeaking, speak, stopSpeaking, ttsSupported } from "./tts.js";
 
@@ -27,7 +30,9 @@ const WELCOME_TEXT =
 
 const els = {
   log: document.getElementById("chat-log"),
-  typing: document.getElementById("typing"),
+  activity: document.getElementById("activity"),
+  activityText: document.getElementById("activity-text"),
+  activityStop: document.getElementById("activity-stop"),
   form: document.getElementById("composer"),
   input: document.getElementById("message-input"),
   send: document.getElementById("send-btn"),
@@ -35,7 +40,13 @@ const els = {
   status: document.getElementById("status-pill"),
   statusLabel: document.querySelector("#status-pill .status-label"),
   statusDetail: document.querySelector("#status-pill .status-detail"),
-  chips: Array.from(document.querySelectorAll(".chip")),
+  chips: Array.from(document.querySelectorAll(".chip[data-example]")),
+  lookupChip: document.getElementById("lookup-chip"),
+  lookupCard: document.getElementById("ticket-lookup"),
+  lookupForm: document.getElementById("lookup-form"),
+  lookupInput: document.getElementById("lookup-id"),
+  lookupButton: document.getElementById("lookup-btn"),
+  lookupMessage: document.getElementById("lookup-message"),
   mic: document.getElementById("mic-btn"),
   voiceLang: document.getElementById("voice-lang"),
   voicePanel: document.getElementById("voice-panel"),
@@ -54,18 +65,24 @@ const CONFIRM_REPLIES = {
   hi: { yes: "हाँ, टिकट बना दो", no: "नहीं, टिकट मत बनाओ" },
   hinglish: { yes: "Haan, ticket bana do", no: "Nahi, ticket mat banao" },
 };
-const CATEGORY_LABELS = {
-  placement_registration: "Placement registration",
-  eligibility: "Eligibility",
-  documents: "Documents",
-  technical: "Technical",
-  other: "Other",
+// What the activity bar says while a tool runs (reported live by the server, not guessed).
+const TOOL_STATUS = {
+  search_placement_records: "Searching placement records…",
+  get_company_details: "Looking up company details…",
+  search_faqs: "Searching the placement FAQs…",
+  prepare_support_ticket: "Preparing your ticket details…",
+  create_support_ticket: "Creating your support ticket…",
+  cancel_support_ticket: "Cancelling the ticket draft…",
+  get_ticket_status: "Checking your ticket status…",
 };
+const PROCESSING_TEXT = "Processing your question…";
 
 const state = {
   sessionId: null,
-  // [{ role: "user" | "assistant" | "system", text, ts }] or [{ role: "card", kind, data, ts }]
+  // [{ role: "user" | "assistant" | "system", text, ts, speech?, lang?, sources? }]
+  // or [{ role: "card", kind: "confirm" | "ticket" | "status", data, ts }]
   busy: false,
+  activityText: PROCESSING_TEXT,
   maxChars: Number(els.input.maxLength) || 1000,
   inputMode: "text", // becomes "voice" when the message box holds a speech transcript
   stt: null, // { provider, ready } from /api/health
@@ -133,7 +150,9 @@ function renderMessage(message) {
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
-  bubble.textContent = text;
+  // The assistant's light formatting (bold, lists, links) is rendered safely; everything else is plain text.
+  if (role === "assistant") bubble.append(renderRichText(text));
+  else bubble.textContent = text;
 
   const meta = document.createElement("div");
   meta.className = "msg-meta";
@@ -144,62 +163,27 @@ function renderMessage(message) {
   // Only the assistant's answers can be read aloud, never notices or error messages.
   if (role === "assistant" && message.speech && ttsSupported) meta.append(speakButton(item, message));
 
-  item.append(bubble, meta);
+  item.append(bubble);
+  const sources = role === "assistant" ? sourcesBlock(message.sources) : null;
+  if (sources) item.append(sources);
+  item.append(meta);
   els.log.append(item);
   els.log.scrollTop = els.log.scrollHeight;
   return item;
 }
 
-function appendRow(parent, label, value) {
-  const dt = document.createElement("dt");
-  dt.textContent = label;
-  const dd = document.createElement("dd");
-  dd.textContent = value;
-  parent.append(dt, dd);
-}
-
 function renderCard({ kind, data }) {
-  const card = document.createElement("article");
-  card.className = `action-card action-card--${kind}`;
-  const title = document.createElement("h3");
-  const details = document.createElement("dl");
-  const note = document.createElement("p");
-  note.className = "action-card-note";
-
+  let card;
   if (kind === "confirm") {
-    title.textContent = "Confirm support ticket";
-    appendRow(details, "Name", data.student_name);
-    appendRow(details, "Email", data.email);
-    appendRow(details, "Category", CATEGORY_LABELS[data.category] || data.category);
-    appendRow(details, "Issue", data.description);
-    note.textContent = data.question;
-
-    const replies = CONFIRM_REPLIES[data.language] || CONFIRM_REPLIES.en;
-    const actions = document.createElement("div");
-    actions.className = "action-card-actions";
-    for (const [key, cls] of [["yes", "btn-primary"], ["no", "btn-ghost"]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `btn ${cls}`;
-      button.textContent = replies[key];
-      button.addEventListener("click", () => submitMessage(replies[key]));
-      actions.append(button);
-    }
-    card.append(title, details, note, actions);
+    card = confirmCard(data, CONFIRM_REPLIES[data.language] || CONFIRM_REPLIES.en, (answer) => submitMessage(answer));
+  } else if (kind === "status") {
+    card = statusCard(data);
   } else {
-    title.textContent = data.duplicate ? "Existing ticket found" : "Ticket created";
-    const id = document.createElement("p");
-    id.className = "action-card-id";
-    id.textContent = data.ticket_id;
-    appendRow(details, "Status", data.status);
-    appendRow(details, "Category", CATEGORY_LABELS[data.category] || data.category);
-    note.textContent = data.duplicate
-      ? "The same request was made a few minutes ago, so no new ticket was created."
-      : "Saved in this app's demo ticket system. It has not been sent to a college office.";
-    card.append(title, id, details, note);
+    card = ticketCard(data);
   }
   els.log.append(card);
   els.log.scrollTop = els.log.scrollHeight;
+  return card;
 }
 
 // Only the newest confirmation card can be answered, and only while nothing is being sent.
@@ -234,17 +218,24 @@ function addCard(kind, data) {
   const card = { role: "card", kind, data, ts: Date.now() };
   state.history.push(card);
   saveHistory();
-  renderCard(card);
+  const element = renderCard(card);
   updateConfirmButtons();
+  return element;
 }
 
 function showResult(data) {
   // The text is always shown first; speaking it is an extra that may or may not work.
-  const { item, message } = addMessage("assistant", data.reply, { speech: data.speech_text || "", lang: data.language });
+  const { item, message } = addMessage("assistant", data.reply, {
+    speech: data.speech_text || "",
+    lang: data.language,
+    sources: collectSources(data.events),
+  });
   for (const event of data.events || []) {
     if (event.tool === "create_support_ticket" && event.ok && event.data?.ticket_id) {
       const { ticket_id, status, category, duplicate } = event.data;
       addCard("ticket", { ticket_id, status, category, duplicate });
+    } else if (event.tool === "get_ticket_status" && event.ok && event.data?.ticket) {
+      addCard("status", event.data.ticket);
     }
   }
   if (data.pending_ticket) addCard("confirm", { ...data.pending_ticket, language: data.language });
@@ -268,10 +259,28 @@ function refreshControls() {
 
 function setBusy(busy) {
   state.busy = busy;
-  els.typing.hidden = !busy;
+  state.activityText = PROCESSING_TEXT;
   els.log.setAttribute("aria-busy", String(busy));
   if (busy) els.log.scrollTop = els.log.scrollHeight;
+  updateActivity();
   refreshControls();
+}
+
+// The activity bar says what is happening right now: working on an answer (with the tool the
+// server reports), or reading an answer aloud (with a Stop button). Hidden when idle.
+function updateActivity() {
+  const speaking = !state.busy && state.speech.item !== null;
+  const kind = state.busy ? "working" : speaking ? "speaking" : null;
+  els.activity.hidden = !kind;
+  if (!kind) return;
+  els.activity.className = `activity activity--${kind}`;
+  els.activityText.textContent = kind === "working" ? state.activityText : "Speaking the answer…";
+  els.activityStop.hidden = kind !== "speaking";
+}
+
+function showToolActivity(tool) {
+  state.activityText = TOOL_STATUS[tool] || "Working on it…";
+  updateActivity();
 }
 
 function setStatus(kind, label, detail = "") {
@@ -326,7 +335,7 @@ async function submitMessage(rawText, inputMode = "text") {
   setBusy(true);
 
   try {
-    const data = await sendChat(state.sessionId, text, inputMode);
+    const data = await sendChat(state.sessionId, text, inputMode, { onTool: showToolActivity });
     showResult(data);
   } catch (err) {
     addMessage("system", err.message || "Something went wrong. Please try again.");
@@ -515,6 +524,7 @@ function speakMessage(item, message, { auto = false } = {}) {
   state.speech.item = item;
   item.querySelector(".msg-note")?.remove();
   setSpeaking(item, true);
+  updateActivity();
 
   speak({ id: item, text: message.speech, language: message.lang, rate: SPEEDS[state.speech.speed] || SPEEDS.normal })
     .catch((err) => {
@@ -527,6 +537,7 @@ function speakMessage(item, message, { auto = false } = {}) {
       if (state.speech.item === item && !isSpeaking(item)) {
         state.speech.item = null;
         setSpeaking(item, false);
+        updateActivity();
       }
     });
 }
@@ -547,6 +558,55 @@ function toggleSpokenReplies() {
   prefSet(STORAGE_KEYS.speakReplies, state.speech.enabled ? "on" : "off");
   if (!state.speech.enabled) stopSpeaking();
   updateSpeakToggle();
+}
+
+// ---------- ticket status lookup (direct, no AI) ----------
+
+function narrowScreen() {
+  return window.matchMedia("(max-width: 900px)").matches;
+}
+
+function openLookup() {
+  // On small screens the card is hidden until asked for; on wide screens it is always visible.
+  if (narrowScreen()) {
+    const open = !els.lookupCard.classList.contains("card-lookup--open");
+    els.lookupCard.classList.toggle("card-lookup--open", open);
+    els.lookupChip.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+  }
+  els.lookupInput.focus();
+}
+
+function showLookupMessage(text) {
+  els.lookupMessage.textContent = text;
+  els.lookupMessage.hidden = !text;
+}
+
+async function lookupTicket(event) {
+  event.preventDefault();
+  const ticketId = els.lookupInput.value.trim();
+  if (!ticketId) {
+    showLookupMessage("Enter a ticket ID, for example CC-7K4M2Q.");
+    els.lookupInput.focus();
+    return;
+  }
+  els.lookupButton.disabled = true;
+  showLookupMessage("Checking…");
+  try {
+    const ticket = await getTicketStatus(ticketId);
+    showLookupMessage("");
+    els.lookupInput.value = "";
+    const card = addCard("status", ticket);
+    if (narrowScreen()) {
+      els.lookupCard.classList.remove("card-lookup--open");
+      els.lookupChip.setAttribute("aria-expanded", "false");
+    }
+    card.scrollIntoView({ block: "nearest" });
+  } catch (err) {
+    showLookupMessage(err.message || "Couldn't check that ticket. Please try again.");
+  } finally {
+    els.lookupButton.disabled = false;
+  }
 }
 
 // ---------- wiring ----------
@@ -589,10 +649,16 @@ els.speechSpeed.addEventListener("change", () => {
   prefSet(STORAGE_KEYS.speechSpeed, state.speech.speed);
 });
 els.speakToggle.addEventListener("click", toggleSpokenReplies);
+els.activityStop.addEventListener("click", stopSpeaking);
+els.lookupForm.addEventListener("submit", lookupTicket);
+els.lookupChip.addEventListener("click", openLookup);
 els.clear.addEventListener("click", clearConversation);
 els.chips.forEach((chip) => {
   chip.addEventListener("click", () => submitMessage(chip.dataset.example || chip.textContent));
 });
+
+// The full placeholder doesn't fit a phone's one-line message box.
+if (window.matchMedia("(max-width: 560px)").matches) els.input.placeholder = "Type or tap the mic…";
 
 loadState();
 renderAll();

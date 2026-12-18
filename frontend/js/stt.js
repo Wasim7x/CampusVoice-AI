@@ -39,7 +39,7 @@ export class VoiceError extends Error {
 
 const MESSAGES = {
   "permission-denied":
-    "Microphone access is blocked. Allow the microphone for this site in your browser's address bar or settings, or type your question.",
+    "Microphone permission is required. Allow the microphone for this site in your browser's address bar or settings, or type your question.",
   "no-microphone": "No microphone was found. Please connect one, or type your question.",
   "mic-busy": "The microphone is being used by another app. Close it and try again, or type your question.",
   network: "Speech recognition couldn't reach its service (it needs an internet connection). Please type your question.",

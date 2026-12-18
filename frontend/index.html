@@ -40,8 +40,10 @@
       <main class="chat-panel" aria-label="Conversation">
         <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-label="Conversation history"></div>
 
-        <div id="typing" class="typing" hidden aria-hidden="true">
-          <span></span><span></span><span></span>
+        <div id="activity" class="activity" role="status" aria-live="polite" hidden>
+          <span class="activity-indicator" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span id="activity-text" class="activity-text"></span>
+          <button id="activity-stop" class="btn btn-ghost btn-small" type="button" hidden>Stop</button>
         </div>
 
         <div id="voice-panel" class="voice-panel" hidden>
@@ -69,16 +71,16 @@
         <div class="composer-meta">
           <div class="composer-settings">
             <label class="meta-select">
-              <span>Voice language</span>
-              <select id="voice-lang">
+              <span class="label-long">Voice language</span><span class="label-short" aria-hidden="true">Mic</span>
+              <select id="voice-lang" aria-label="Voice input language">
                 <option value="en">English</option>
                 <option value="hi">हिन्दी</option>
                 <option value="hinglish">Hinglish</option>
               </select>
             </label>
             <label class="meta-select">
-              <span>Reply speed</span>
-              <select id="speech-speed">
+              <span class="label-long">Reply speed</span><span class="label-short" aria-hidden="true">Speed</span>
+              <select id="speech-speed" aria-label="Reply speed">
                 <option value="slow">Slow</option>
                 <option value="normal" selected>Normal</option>
                 <option value="fast">Fast</option>
@@ -96,7 +98,9 @@
             <li>Placement opportunities and eligibility (batch, CGPA, skills)</li>
             <li>Placement FAQs, like documents you may need</li>
             <li>Raising a support ticket and checking its status</li>
+            <li>Speak or type in English, हिन्दी or Hinglish; answers can be read aloud</li>
           </ul>
+          <p class="demo-note"><strong>Demo notice:</strong> placement records in this app are sample data, not real college notices.</p>
         </section>
         <section class="card">
           <h2>Try asking</h2>
@@ -104,11 +108,19 @@
             <button class="chip" type="button" data-example="Are there any AI internships for the 2027 batch?">AI internships for 2027?</button>
             <button class="chip" type="button" data-example="Mujhe placement ke liye kaunse documents chahiye?">Placement documents (Hinglish)</button>
             <button class="chip" type="button" data-example="I have an issue with my placement registration. Can you raise a ticket?">Raise a support ticket</button>
-            <button class="chip" type="button" data-example="Mera ticket status kya hai?">Ticket status</button>
+            <button id="lookup-chip" class="chip chip--action" type="button" aria-controls="ticket-lookup" aria-expanded="false">Check ticket status</button>
           </div>
         </section>
-        <section class="card card-note">
-          <p><strong>Demo notice:</strong> placement records in this app are sample data, not real college notices.</p>
+        <section id="ticket-lookup" class="card card-lookup" aria-labelledby="lookup-title">
+          <h2 id="lookup-title">Check a ticket</h2>
+          <form id="lookup-form" class="lookup-form" novalidate>
+            <label for="lookup-id" class="visually-hidden">Ticket ID</label>
+            <input id="lookup-id" class="lookup-input" name="ticket_id" placeholder="CC-7K4M2Q" maxlength="12"
+                   autocomplete="off" autocapitalize="characters" spellcheck="false" />
+            <button id="lookup-btn" class="btn btn-primary" type="submit">Check</button>
+          </form>
+          <p id="lookup-message" class="lookup-message" role="status" hidden></p>
+          <p class="lookup-hint">The ID is on your "Ticket created" card. No AI is involved in this lookup.</p>
         </section>
       </aside>
     </div>

@@ -118,6 +118,18 @@ class SessionStore:
         A second message for the same session while the first is still being answered gets a 409,
         so double submissions cannot interleave and corrupt the history.
         """
+        session = self.acquire(session_id)
+        try:
+            yield session
+        finally:
+            self.release(session)
+
+    def acquire(self, session_id: str) -> ConversationSession:
+        """Take exclusive access to a session (409 if a turn is already running). Pair with release().
+
+        Split out from turn() for the streaming chat endpoint, which must refuse a busy session
+        before the response starts but finishes the turn later, in a worker thread.
+        """
         session = self.get_or_create(session_id)
         if not session.lock.acquire(blocking=False):
             raise AppError(
@@ -125,11 +137,11 @@ class SessionStore:
                 code="turn_in_progress",
                 status_code=409,
             )
-        try:
-            yield session
-        finally:
-            session.last_active = self._clock()
-            session.lock.release()
+        return session
+
+    def release(self, session: ConversationSession) -> None:
+        session.last_active = self._clock()
+        session.lock.release()
 
     def _drop_expired(self, now: float) -> None:
         expired = [sid for sid, s in self._sessions.items() if now - s.last_active > self._ttl]

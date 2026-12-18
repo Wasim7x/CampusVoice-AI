@@ -55,15 +55,90 @@ export function getHealth() {
   return request("/api/health", { timeoutMs: 5000 });
 }
 
-// The AI reply can take a while (LLM call + one retry on the server), so allow more time than usual.
-const CHAT_TIMEOUT_MS = 50000;
+// The AI reply can take a while (LLM calls, tools, one retry on the server), so allow more time than usual.
+const CHAT_TIMEOUT_MS = 60000;
 
-export function sendChat(sessionId, message, inputMode = "text") {
-  return request("/api/chat", {
-    method: "POST",
-    body: { session_id: sessionId, message, input_mode: inputMode },
-    timeoutMs: CHAT_TIMEOUT_MS,
-  });
+/**
+ * Send one message and get the agent's reply.
+ * Uses the streaming endpoint, so `onTool(name)` is called as each tool starts (for status text
+ * such as "Searching placement records…"). Resolves with the same body as POST /api/chat.
+ */
+export async function sendChat(sessionId, message, inputMode = "text", { onTool } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  try {
+    let response;
+    try {
+      response = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, message, input_mode: inputMode }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw networkError(err);
+    }
+
+    if (!response.ok) {
+      // Refused before the stream started (busy session, invalid message): a normal JSON error.
+      let data = null;
+      try { data = await response.json(); } catch { /* not JSON */ }
+      throw new ApiError(data?.error?.message || `Request failed (HTTP ${response.status}).`, {
+        status: response.status,
+        code: data?.error?.code || "http_error",
+      });
+    }
+
+    for await (const event of readLines(response.body)) {
+      if (event.type === "tool") onTool?.(event.tool);
+      else if (event.type === "result") return event.data;
+      else if (event.type === "error") {
+        throw new ApiError(event.error?.message || "Something went wrong. Please try again.", {
+          status: 200,
+          code: event.error?.code || "stream_error",
+        });
+      }
+    }
+    throw new ApiError("The connection was interrupted before the answer arrived. Please try again.", { code: "network_error" });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw networkError(err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function networkError(err) {
+  if (err?.name === "AbortError") {
+    return new ApiError("The server took too long to respond. Please try again.", { code: "timeout" });
+  }
+  return new ApiError("Can't reach the CampusConnect server. Please check that the backend is running.");
+}
+
+// Newline-delimited JSON: yield one parsed object per complete line.
+async function* readLines(stream) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    let newline;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (line) yield JSON.parse(line);
+    }
+    if (done) {
+      if (buffer.trim()) yield JSON.parse(buffer);
+      return;
+    }
+  }
+}
+
+// Direct ticket lookup (no AI involved): status, category and dates, no name, masked email.
+export function getTicketStatus(ticketId) {
+  return request(`/api/tickets/${encodeURIComponent(ticketId.trim())}`, { timeoutMs: 10000 });
 }
 
 // Upload a recording for server-side transcription (only used when STT_PROVIDER=groq_whisper).
