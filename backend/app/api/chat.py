@@ -6,6 +6,7 @@ from app.api.deps import get_agent, get_session_store
 from app.schemas.chat import SESSION_ID_PATTERN, ChatRequest, ChatResponse, PendingTicketSummary, ToolEvent
 from app.services.agent import Agent
 from app.services.session_store import SessionStore
+from app.services.speech_text import to_speech_text
 
 router = APIRouter(tags=["chat"])
 
@@ -24,6 +25,7 @@ def chat(
         reply=result.reply,
         source="mock" if agent.llm.name == "mock" else "agent",
         language=result.language,
+        speech_text=to_speech_text(result.reply, result.language),
         events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
         pending_ticket=PendingTicketSummary(**result.pending_ticket) if result.pending_ticket else None,
     )

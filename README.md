@@ -4,12 +4,12 @@ CampusConnect is a multilingual (English, Hindi, Hinglish) voice assistant for c
 It answers placement questions from a curated knowledge base, helps students raise support tickets,
 and speaks its answers back.
 
-> **Status: Stage 6, speech input.** Chat is answered by a configurable LLM (Groq or Gemini)
+> **Status: Stage 7, spoken replies.** Chat is answered by a configurable LLM (Groq or Gemini)
 > with conversation memory and strict no-invention rules. The agent can search placement records
 > and FAQs, look up companies, raise support tickets (only after the student confirms) and check
-> ticket status, all through validated, registered tools. Students can also speak their question:
-> the transcript goes into the message box to check and edit before sending. Spoken answers
-> (text-to-speech) come in Stage 7. Without an API key the app runs in **mock mode**.
+> ticket status, all through validated, registered tools. Students can speak their question (the
+> transcript goes into the message box to check and edit before sending) and hear the answer read
+> aloud. Without an API key the app runs in **mock mode**.
 
 ## Tech stack
 
@@ -72,7 +72,7 @@ Agent tests use a scripted fake LLM, so they need no API key or network.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | Server, database and provider status (never key values) |
-| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, language, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice` |
+| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice`; `speech_text` is the reply prepared for reading aloud |
 | POST | `/api/stt?language=en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. Only when `STT_PROVIDER=groq_whisper` |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation (used by "Clear chat") |
 | POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat |
@@ -242,6 +242,77 @@ with a real microphone. Try these on Chrome at http://localhost:8000:
 | Talk for over a minute | Stops at 60 seconds, keeps what was heard |
 | Turn off Wi-Fi and use the browser engine | "Speech recognition couldn't reach its service…" |
 
+## Spoken replies (text-to-speech)
+
+Answers are read aloud as they arrive. Every answer has a **Listen / Stop** button, **Esc** stops
+playback, and the **Voice replies** button in the header turns automatic reading on or off. Under
+the message box, **Reply speed** offers Slow, Normal or Fast. Both settings are remembered in the
+browser.
+
+- **Provider:** the browser's built-in speech synthesis (Web Speech API). It is free, needs no key
+  and has no server cost, so there are no new credentials in `.env`.
+- **The text always comes first.** The answer is shown before any audio starts. If speech fails,
+  the text stays and a short note explains why.
+- **Only answers are spoken.** Error notices are never read out, and the server never sends
+  developer details to the page.
+
+### What is read aloud
+
+The server sends `speech_text` with every reply, a copy prepared for listening by
+`backend/app/services/speech_text.py`. The text on screen is not changed.
+
+| In the reply | Read aloud as |
+|---|---|
+| `**bold**`, `# headings`, `- bullets`, tables | Plain words, with a pause after each line |
+| `https://...` | "the link shown on screen" (in the reply's language) |
+| Code blocks, JSON, tool names like `search_placement_records` | Dropped, or read as plain words |
+| Emoji and symbols (✅ 🎓 →) | Dropped |
+| `CC-7K4M2Q` | "C C 7 K 4 M 2 Q", so it can be written down |
+| `2026-12-31` | "31 December 2026" or "31 दिसंबर 2026" |
+| `DEMO DATA` | "demo data" |
+| Very long answers | The first minute or so, then "The rest of the answer is on screen." |
+
+### Voices, languages and browsers
+
+| Reply | Voice used (first one available) |
+|---|---|
+| English | Indian English, then British or US English |
+| Hindi (Devanagari) | A Hindi voice (`hi-IN`) |
+| Hinglish (Roman script) | Indian English, then Hindi, then any English voice |
+
+Neural, natural or online voices are preferred when installed.
+
+- Available voices depend on the browser and the operating system:
+  - **Chrome** (desktop) usually adds online Google voices, including Hindi. They need an internet
+    connection and did not appear in headless Chrome during testing.
+  - **Microsoft Edge** has natural online voices, including Hindi (`hi-IN`).
+  - **Windows** on its own may have only US English voices unless a language pack is added.
+  - **Android and iPhone** use the phone's own voices.
+- **No Hindi voice installed:** a Hindi answer is not read by an English voice, which would sound
+  like nonsense. The page shows a note instead. To get Hindi speech, use Edge, or add the Hindi
+  speech pack in Windows settings.
+- **Hinglish is best effort.** No browser has a Hinglish voice. Roman-script Hindi read by an
+  Indian English voice is understandable, but the pronunciation is not perfect.
+- Long answers are spoken in short pieces, because Chrome can cut off long speech after about
+  15 seconds.
+- Speech stops when you press the microphone (so it doesn't hear the answer), send a new
+  question, clear the chat, or leave the page.
+
+### Manual speech checklist
+
+Try these in Chrome or Edge at http://localhost:8000, with sound on:
+
+| Try | Expected |
+|---|---|
+| Ask anything in English | The answer appears, then is read aloud; the button shows **Stop** while speaking |
+| Ask in Hindi (Devanagari) | Read by a Hindi voice, or a "No Hindi voice" note if none is installed |
+| Ask in Hinglish | Read by an Indian English voice (pronunciation is best effort) |
+| A long answer | About a minute is read, then "the rest is on screen"; no cut-off mid-sentence |
+| Press **Stop**, then **Listen** | Stops at once; Listen plays it again from the start |
+| Press the microphone while it speaks | Speech stops before listening starts |
+| Set Reply speed to Slow | The next answer is read more slowly |
+| Turn **Voice replies** off | New answers are silent; Listen still works |
+
 ## Project structure
 
 ```text
@@ -255,10 +326,11 @@ backend/app/
   schemas/     Pydantic request/response models
   services/    business logic: agent loop, LLM providers (llm/), session memory,
                language detection, ticket service, confirmation check, placement and FAQ
-               search, JSON data loader, Whisper speech-to-text (stt.py)
+               search, JSON data loader, Whisper speech-to-text (stt.py), spoken
+               copy of replies (speech_text.py)
   tools/       tool registry, knowledge tools and ticket tools (the only actions the LLM can request)
 frontend/      index.html (served at /), css/ and js/ (served under /static);
-               js/stt.js holds the microphone and speech-recognition logic
+               js/stt.js holds the microphone and speech recognition, js/tts.js the spoken replies
 data/          placement_records.json and faqs.json (DEMO DATA); runtime SQLite database (git-ignored)
 scripts/       validate_data.py: check the knowledge files
 tests/         pytest suite

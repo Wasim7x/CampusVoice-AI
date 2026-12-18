@@ -42,6 +42,9 @@ class ChatResponse(BaseModel):
     source: Literal["mock", "agent"]
     language: Literal["en", "hi", "hinglish"]
     events: list[ToolEvent] = []
+    # The reply prepared for reading aloud (no markdown, URLs, JSON or emoji; ticket IDs spelled out).
+    # The browser speaks this; "reply" is what is shown. Empty when there is nothing to say.
+    speech_text: str = ""
     # Present when the agent has drafted a ticket and is asking the student to confirm it.
     # The UI shows these details with Yes / No buttons; the draft itself stays on the server.
     pending_ticket: "PendingTicketSummary | None" = None

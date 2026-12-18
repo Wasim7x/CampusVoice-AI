@@ -37,7 +37,8 @@ def test_agent_reply_with_language(app):
         body = send(client, "Mujhe placement ke baare mein jaankari chahiye").json()
     assert body == {
         "session_id": SESSION, "reply": "Haan, main madad kar sakta hoon.",
-        "source": "agent", "language": "hinglish", "events": [], "pending_ticket": None,
+        "source": "agent", "language": "hinglish", "speech_text": "Haan, main madad kar sakta hoon.",
+        "events": [], "pending_ticket": None,
     }
 
 

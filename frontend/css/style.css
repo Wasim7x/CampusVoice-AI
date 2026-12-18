@@ -181,10 +181,55 @@ button, textarea { font: inherit; color: inherit; }
 }
 
 .msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   margin-top: 0.25rem;
   font-size: 0.75rem;
   color: var(--color-muted);
 }
+
+/* ---------- Spoken replies ---------- */
+
+/* Per-answer Listen / Stop button */
+.speak-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.speak-btn:hover { background: var(--color-primary-soft); }
+.speak-btn:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.speak-btn[aria-pressed="true"] { background: var(--color-primary); color: #fff; }
+.msg--speaking .msg-bubble { box-shadow: 0 0 0 2px rgba(67, 56, 202, 0.35); }
+
+/* Why an answer could not be read aloud (the text itself is always shown) */
+.msg-note {
+  margin: 0.3rem 0 0;
+  padding: 0.3rem 0.6rem;
+  border-radius: 8px;
+  background: var(--color-warning-soft);
+  color: #8a5a00;
+  font-size: 0.78rem;
+}
+
+/* Header toggle: speaker icon when on, muted speaker when off */
+.speak-toggle[aria-pressed="true"] {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+.speak-toggle .icon-off,
+.speak-toggle[aria-pressed="true"] .icon-on { display: inline; }
+.speak-toggle .icon-on,
+.speak-toggle[aria-pressed="true"] .icon-off { display: none; }
+.speak-toggle:disabled { cursor: not-allowed; opacity: 0.6; }
 
 /* ---------- Action cards (built from server data, not from the AI's text) ---------- */
 
@@ -303,8 +348,9 @@ button, textarea { font: inherit; color: inherit; }
   font-size: 0.75rem;
   color: var(--color-muted);
 }
-.voice-lang { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--color-muted); }
-.voice-lang select {
+.composer-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
+.meta-select { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--color-muted); }
+.meta-select select {
   font: inherit;
   font-size: 0.8rem;
   color: var(--color-text);
@@ -313,7 +359,7 @@ button, textarea { font: inherit; color: inherit; }
   border-radius: 8px;
   background: var(--color-surface);
 }
-.voice-lang select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.meta-select select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
 
 /* Microphone: red and pulsing while listening */
 .mic-btn--active {
