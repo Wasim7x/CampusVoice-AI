@@ -4,13 +4,15 @@ CampusConnect is a multilingual (English, Hindi, Hinglish) voice assistant for c
 It answers placement questions from a curated knowledge base, helps students raise support tickets,
 and speaks its answers back.
 
-> **Status: Stage 8, complete UI.** Chat is answered by a configurable LLM (Groq or Gemini)
+> **Status: Stage 9, integration tested.** Chat is answered by a configurable LLM (Groq or Gemini)
 > with conversation memory and strict no-invention rules. The agent can search placement records
 > and FAQs, look up companies, raise support tickets (only after the student confirms) and check
 > ticket status, all through validated, registered tools. Students can speak their question (the
 > transcript goes into the message box to check and edit before sending) and hear the answer read
 > aloud. The page shows each step as it happens, the sources behind every placement answer, and a
-> direct ticket-status lookup. Without an API key the app runs in **mock mode**.
+> direct ticket-status lookup. Without an API key the app runs in **mock mode**. See
+> [docs/TESTING.md](docs/TESTING.md) for test results and
+> [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) for what is not done or not verified yet.
 
 ## Tech stack
 
@@ -30,7 +32,7 @@ browser text-to-speech.
    Copy the model name exactly from your provider's current model list.
 3. Restart the server. The status pill shows `Online · AI: groq`, and `/api/health` shows `"ready": true`.
 
-Optional live check (makes about 45 real API calls and prints the conversations, including the
+Optional live check (makes about 55 real API calls and prints the conversations, including the
 tools the agent used and any ticket awaiting confirmation):
 
 ```powershell
@@ -85,6 +87,10 @@ in the browser, the voice controls are disabled with an explanation and typing s
 
 Tests use an in-memory or temporary database and never touch `data/campusconnect.db`.
 Agent tests use a scripted fake LLM, so they need no API key or network.
+
+[docs/TESTING.md](docs/TESTING.md) has the full test matrix (functional, edge cases, security),
+the browser checks, the bugs fixed in Stage 9 and what is not tested yet.
+[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) lists the known limitations.
 
 ## API
 
@@ -356,6 +362,7 @@ frontend/      index.html (served at /), css/ and js/ (served under /static):
 data/          placement_records.json and faqs.json (DEMO DATA); runtime SQLite database (git-ignored)
 scripts/       validate_data.py: check the knowledge files
 tests/         pytest suite
+docs/          TESTING.md (test matrix and results), KNOWN_LIMITATIONS.md
 ```
 
 ## Configuration

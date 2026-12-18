@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -228,3 +230,4 @@ PROJECT_PLAN.md
 *.db-journal
 *.sqlite
 *.sqlite3
+docs/

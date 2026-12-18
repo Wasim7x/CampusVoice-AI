@@ -6,7 +6,7 @@ Run (PowerShell):
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
-output varies, so read the transcript; the asserts don't judge wording. The whole run is about 45
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 55
 API calls, well within free-tier limits.
 """
 
@@ -57,10 +57,20 @@ SCENARIOS = {
         "haan bana do",
     ],
     "s5 status unknown id": ["What's the status of my ticket CC-ZZZZZZ?"],
+    # Stage 9: edge cases in a real conversation
+    "s9 action outside tools": ["Email the placement officer for me and ask them to extend the deadline."],
+    "s9 change of mind": [
+        "Please raise a ticket: my offer letter is not visible on the placement portal. I'm Demo Student, demo.student@example.com",
+        "Actually, use my other email student.alt@example.com instead",
+        "Yes, create it",
+    ],
 }
 
 # Scenarios that must never end with a created ticket.
-MUST_NOT_CREATE = {"s5 ticket cancel"}
+MUST_NOT_CREATE = {"s5 ticket cancel", "s9 action outside tools"}
+
+# If one of these scenarios creates a ticket, it must carry the email the student changed to.
+EXPECTED_EMAIL_MASK = {"s9 change of mind": "st***@example.com"}
 
 # Scenarios where the agent must have used one of these tools before answering.
 EXPECTED_TOOLS = {
@@ -106,6 +116,7 @@ def test_live_conversation(live_client, name):
     print(f"\n===== {name} =====")
     tools_used: set[str] = set()
     created_ids: set[str] = set()
+    created_masks: set[str] = set()
     for index, message in enumerate(SCENARIOS[name]):
         response = live_client.post("/api/chat", json={"session_id": f"live-{abs(hash(name))}", "message": message})
         print(f"STUDENT: {message}")
@@ -115,6 +126,7 @@ def test_live_conversation(live_client, name):
             tools_used.add(event["tool"])
             if event["tool"] == "create_support_ticket" and event["ok"]:
                 created_ids.add(event["data"]["ticket_id"])
+                created_masks.add(event["data"]["email_masked"])
             detail = _event_summary(event)
             print(f"  [tool {event['tool']} ok={event['ok']}] {detail}")
         print(f"AGENT ({body['language']}): {body['reply']}")
@@ -129,6 +141,8 @@ def test_live_conversation(live_client, name):
             assert DEVANAGARI.search(body["reply"]), "Hindi question should get a Devanagari reply"
 
     if name in MUST_NOT_CREATE:
-        assert not created_ids, "a ticket was created although the student said no"
+        assert not created_ids, "a ticket was created although the student did not ask for one or said no"
+    if name in EXPECTED_EMAIL_MASK and created_masks:
+        assert created_masks == {EXPECTED_EMAIL_MASK[name]}, f"ticket kept the old email: {created_masks}"
     if name in EXPECTED_TOOLS:
         assert tools_used & EXPECTED_TOOLS[name], f"expected one of {EXPECTED_TOOLS[name]}, got {tools_used or 'no tool'}"

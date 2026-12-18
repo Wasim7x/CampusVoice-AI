@@ -18,6 +18,9 @@ Design choices:
 - Ticket safety (Stage 5): a pending ticket draft is restored if the turn fails, and a reply that
   mentions a ticket ID which no tool returned and the student never typed is replaced, because
   an LLM's success message is not proof that anything happened.
+- The reverse also holds (Stage 9): if a ticket was really created and the LLM then fails before
+  writing its reply, the turn is not reported as an error. The student gets a reply built from
+  the database result, so a real action is never hidden behind "the assistant is unavailable".
 """
 
 import logging
@@ -42,6 +45,15 @@ FALLBACK_REPLY = "Sorry, I couldn't put together an answer just now. Could you r
 
 # Anything that looks like a ticket ID, including invalid ones such as CC-000000.
 _TICKET_ID_LIKE = re.compile(r"\b[Cc]{2}[-\s]?[A-Z0-9]{6}\b")
+# Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
+TICKET_CREATED_REPLY = {
+    "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
+          "just now, so please ask again if you need anything else.",
+    "hi": "आपका सपोर्ट टिकट {ticket_id} है (स्थिति: {status})। मैं अभी अपना पूरा जवाब नहीं दे सका, "
+          "कुछ और चाहिए तो कृपया दोबारा पूछें।",
+    "hinglish": "Aapka support ticket {ticket_id} hai (status: {status}). Main abhi apna poora jawab nahi "
+                "de paya, kuch aur chahiye toh please dobara poochiye.",
+}
 UNVERIFIED_TICKET_REPLY = {
     "en": "Sorry, I couldn't verify the ticket details for that answer, so I won't give you a ticket ID "
           "I can't confirm. Please ask me again, or ask me to check a ticket's status with its ID.",
@@ -58,6 +70,15 @@ class ToolEventRecord:
     ok: bool
     data: dict[str, Any] | None = None
     error: str | None = None
+
+
+@dataclass
+class _TurnState:
+    """What a turn has done so far; kept outside _run_turn so a failure can still be reported."""
+
+    language: Language
+    new_messages: list[ChatMessage]
+    events: list[ToolEventRecord] = field(default_factory=list)
 
 
 @dataclass
@@ -96,13 +117,40 @@ class Agent:
         turn = session.turns + 1
         session.expire_pending(turn)
         pending_before = session.pending_ticket
+        state = _TurnState(
+            language=detect_language(user_text),
+            new_messages=[ChatMessage(role="user", content=user_text)],
+        )
         try:
-            return self._run_turn(session, user_text, turn, input_mode, on_tool)
-        except Exception:
+            return self._run_turn(session, user_text, turn, input_mode, on_tool, state)
+        except Exception as exc:
+            created = next(
+                (e for e in state.events
+                 if e.tool == "create_support_ticket" and e.ok and e.data and e.data.get("ticket_id")),
+                None,
+            )
+            if created is not None:
+                # The ticket exists in the database, so the student must be told, even though the
+                # model failed before writing its reply.
+                logger.warning("LLM failed after a ticket was created; replying from the tool result (%s)",
+                               type(exc).__name__)
+                return self._report_created_ticket(session, state, created)
             # The turn failed (e.g. the LLM became unavailable), so the student never saw its reply.
             # Restore the draft as it was, so a confirmation question they never saw can't be answered.
             session.pending_ticket = pending_before
             raise
+
+    def _report_created_ticket(
+        self, session: ConversationSession, state: _TurnState, created: ToolEventRecord
+    ) -> AgentResult:
+        data = created.data or {}
+        reply = TICKET_CREATED_REPLY[state.language].format(
+            ticket_id=data["ticket_id"], status=data.get("status", "open")
+        )
+        # The history keeps the tool result, so the ID stays verifiable in later turns.
+        state.new_messages.append(ChatMessage(role="assistant", content=reply))
+        session.commit_turn(state.new_messages)
+        return AgentResult(reply=reply, language=state.language, events=state.events, pending_ticket=None)
 
     def _run_turn(
         self,
@@ -111,8 +159,9 @@ class Agent:
         turn: int,
         input_mode: str,
         on_tool: Callable[[str], None] | None,
+        state: _TurnState,
     ) -> AgentResult:
-        language = detect_language(user_text)
+        language = state.language
         system = ChatMessage(
             role="system",
             content=build_system_prompt(
@@ -123,10 +172,10 @@ class Agent:
                 input_mode=input_mode,
             ),
         )
-        new_messages: list[ChatMessage] = [ChatMessage(role="user", content=user_text)]
+        new_messages = state.new_messages
         tools = self.registry.schemas() or None
         context = ToolContext(session=session, user_message=user_text, turn=turn)
-        events: list[ToolEventRecord] = []
+        events = state.events
         reply = ""
 
         for round_number in range(self.max_tool_rounds + 1):

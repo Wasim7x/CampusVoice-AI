@@ -187,9 +187,12 @@ function renderCard({ kind, data }) {
 }
 
 // Only the newest confirmation card can be answered, and only while nothing is being sent.
+// Status cards from the "Check a ticket" form are not part of the conversation with the agent
+// (they don't change the draft waiting for a yes/no), so they are skipped here.
 function updateConfirmButtons() {
   const cards = els.log.querySelectorAll(".action-card--confirm");
-  const last = state.history[state.history.length - 1];
+  const conversation = state.history.filter((item) => !item.lookup);
+  const last = conversation[conversation.length - 1];
   const answerable = !state.busy && !voiceActive() && last?.role === "card" && last.kind === "confirm";
   cards.forEach((card, index) => {
     const active = answerable && index === cards.length - 1;
@@ -214,8 +217,8 @@ function addMessage(role, text, extra = {}) {
   return { item, message };
 }
 
-function addCard(kind, data) {
-  const card = { role: "card", kind, data, ts: Date.now() };
+function addCard(kind, data, extra = {}) {
+  const card = { role: "card", kind, data, ...extra, ts: Date.now() };
   state.history.push(card);
   saveHistory();
   const element = renderCard(card);
@@ -253,6 +256,7 @@ function refreshControls() {
   els.send.disabled = locked;
   els.input.disabled = state.busy;
   els.chips.forEach((chip) => { chip.disabled = locked; });
+  els.clear.disabled = state.busy; // clearing mid-reply would drop the answer that is on its way
   updateMicButton();
   updateConfirmButtons();
 }
@@ -596,7 +600,7 @@ async function lookupTicket(event) {
     const ticket = await getTicketStatus(ticketId);
     showLookupMessage("");
     els.lookupInput.value = "";
-    const card = addCard("status", ticket);
+    const card = addCard("status", ticket, { lookup: true });
     if (narrowScreen()) {
       els.lookupCard.classList.remove("card-lookup--open");
       els.lookupChip.setAttribute("aria-expanded", "false");

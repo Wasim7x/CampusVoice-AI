@@ -66,7 +66,6 @@ async def chat_stream(
     A busy session or an invalid request is refused with a normal 409/422 before streaming starts.
     Errors after that arrive as an "error" line, because the HTTP status has already been sent.
     """
-    session = sessions.acquire(request.session_id)  # 409 now, while a status code can still be sent
     loop = asyncio.get_running_loop()
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
@@ -94,7 +93,12 @@ async def chat_stream(
             sessions.release(session)  # even if the student closed the page mid-answer
         emit(final)
 
-    loop.run_in_executor(None, run)
+    session = sessions.acquire(request.session_id)  # 409 now, while a status code can still be sent
+    try:
+        loop.run_in_executor(None, run)
+    except BaseException:
+        sessions.release(session)  # the turn never started: don't leave the session locked
+        raise
 
     async def lines() -> AsyncIterator[str]:
         while True:
