@@ -230,4 +230,3 @@ PROJECT_PLAN.md
 *.db-journal
 *.sqlite
 *.sqlite3
-docs/

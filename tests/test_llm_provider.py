@@ -144,7 +144,7 @@ def test_retry_after_is_capped():
     responses = iter([httpx.Response(429, headers={"retry-after": "60"}), httpx.Response(200, json=ok_body())])
     provider, _, sleeps = make_provider(lambda r: next(responses))
     provider.complete(MESSAGES)
-    assert sleeps == [3.0]
+    assert sleeps == [15.0]
 
 
 @pytest.mark.parametrize(

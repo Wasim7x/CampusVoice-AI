@@ -281,3 +281,32 @@ def test_model_is_told_to_refuse_unsupported_actions_and_never_invent(app, clien
     assert all(f"- {name}:" in system for name in tool_names)  # the prompt lists exactly these tools
     assert "Anything these tools cannot do is not available in this version: say so honestly" in system
     assert "Never invent" in system and "DEMO DATA" in system
+
+
+# ---------- found in the Stage 10 live run (real model: openai/gpt-oss-120b) ----------
+
+NB_HYPHEN = "\u2011"  # non-breaking hyphen, which gpt-oss puts inside ticket IDs
+
+
+def test_invented_id_written_with_a_unicode_hyphen_is_still_caught(app, client):
+    script(app, f"Done! Your ticket CC{NB_HYPHEN}ABCDEF has been created.")
+    body = say(client, "Please raise a ticket for my registration problem")
+    assert "ABCDEF" not in body["reply"]
+    assert body["reply"] == UNVERIFIED_TICKET_REPLY["en"]
+
+
+def test_real_id_written_with_a_unicode_hyphen_is_shown_and_spoken_normally(app, client):
+    script(app, call("prepare_support_ticket", DETAILS), ASK,
+           call("create_support_ticket"),
+           lambda messages: f"Your ticket CC{NB_HYPHEN}{created_ticket_id(messages)[3:]} is open.")
+    say(client, FIRST_MESSAGE)
+    body = say(client, "yes")
+    [ticket] = tickets(app)
+    assert body["reply"] == f"Your ticket {ticket.ticket_id} is open."  # plain "-": copy-paste and lookup work
+    assert body["speech_text"].startswith("Your ticket C C " + " ".join(ticket.ticket_id[3:]))
+
+
+def test_id_typed_by_the_student_with_a_unicode_hyphen_can_be_repeated(app, client):
+    script(app, "I couldn't find ticket CC-ZZZZZZ.")
+    body = say(client, f"What is the status of CC{NB_HYPHEN}ZZZZZZ?")
+    assert body["reply"] == "I couldn't find ticket CC-ZZZZZZ."

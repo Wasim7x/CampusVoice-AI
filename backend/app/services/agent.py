@@ -45,6 +45,9 @@ FALLBACK_REPLY = "Sorry, I couldn't put together an answer just now. Could you r
 
 # Anything that looks like a ticket ID, including invalid ones such as CC-000000.
 _TICKET_ID_LIKE = re.compile(r"\b[Cc]{2}[-\s]?[A-Z0-9]{6}\b")
+# Hyphen look-alikes inside an ID (gpt-oss writes "CC\u20117K4M2Q" with a non-breaking hyphen). They are
+# turned into a plain "-" so the ID check, the spoken copy and copy-paste all see a normal ID.
+_ID_WITH_ODD_HYPHEN = re.compile(r"\b([Cc]{2})[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]([A-Z0-9]{6})\b")
 # Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
@@ -200,7 +203,7 @@ class Agent:
                     )
                 continue
 
-            reply = (response.content or "").strip()
+            reply = _plain_id_hyphens((response.content or "").strip())
             break
 
         if not reply:
@@ -227,6 +230,10 @@ def _canonical_id(raw: str) -> str:
     return "CC-" + re.sub(r"[^A-Z0-9]", "", raw.upper())[2:]
 
 
+def _plain_id_hyphens(text: str) -> str:
+    return _ID_WITH_ODD_HYPHEN.sub(r"\1-\2", text)
+
+
 def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:
     """True if the reply names a ticket ID that is not in any tool result or student message.
 
@@ -240,6 +247,6 @@ def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:
         _canonical_id(m)
         for msg in messages
         if msg.role in ("user", "tool") and msg.content
-        for m in _TICKET_ID_LIKE.findall(msg.content)
+        for m in _TICKET_ID_LIKE.findall(_plain_id_hyphens(msg.content))
     }
     return not mentioned <= known

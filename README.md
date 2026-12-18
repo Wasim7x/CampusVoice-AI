@@ -26,14 +26,20 @@ browser text-to-speech.
 2. In `.env` set, for example:
    ```
    LLM_PROVIDER=groq
-   LLM_MODEL=llama-3.3-70b-versatile
+   LLM_MODEL=openai/gpt-oss-120b
    GROQ_API_KEY=your-key-here
    ```
-   Copy the model name exactly from your provider's current model list.
+   Copy the model name exactly from your provider's current model list (Groq retired
+   `llama-3.3-70b-versatile` for free accounts in August 2026). Free-tier limits are low (per
+   minute and per day, for your whole Groq organization), and every message sends the system
+   prompt and tool definitions (about 3,000–4,000 tokens per model call), so a few questions in
+   quick succession can hit the per-minute limit; the student then sees "too many requests, please
+   wait a few seconds".
 3. Restart the server. The status pill shows `Online · AI: groq`, and `/api/health` shows `"ready": true`.
 
 Optional live check (makes about 55 real API calls and prints the conversations, including the
-tools the agent used and any ticket awaiting confirmation):
+tools the agent used and any ticket awaiting confirmation). It pauses between turns to stay within
+free-tier rate limits, so it takes about 10 minutes; set `LIVE_LLM_PAUSE_SECONDS=0` on a paid plan:
 
 ```powershell
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
@@ -362,7 +368,8 @@ frontend/      index.html (served at /), css/ and js/ (served under /static):
 data/          placement_records.json and faqs.json (DEMO DATA); runtime SQLite database (git-ignored)
 scripts/       validate_data.py: check the knowledge files
 tests/         pytest suite
-docs/          TESTING.md (test matrix and results), KNOWN_LIMITATIONS.md
+docs/          TESTING.md (test matrix and results), KNOWN_LIMITATIONS.md,
+               TESTER_GUIDE.md and FEEDBACK_TEMPLATE.md (real-person testing)
 ```
 
 ## Configuration

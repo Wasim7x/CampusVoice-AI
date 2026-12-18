@@ -7,11 +7,18 @@ It prints every conversation so you can read the replies yourself. Automatic ass
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
 output varies, so read the transcript; the asserts don't judge wording. The whole run is about 55
-API calls, well within free-tier limits.
+API calls over 27 turns.
+
+Free tiers are rate-limited (Groq's free plan: about 10 requests a minute and 100 a day), so the run
+pauses LIVE_LLM_PAUSE_SECONDS (default 20) between turns, and if the provider still answers "rate
+limited" it waits a minute and sends the same message again (at most twice), printing a note each
+time. A failed turn is never saved, so resending is exactly what a student would do. With the
+default pause the run takes about 10 minutes; set LIVE_LLM_PAUSE_SECONDS=0 on a paid plan.
 """
 
 import os
 import re
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,6 +31,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 FAKE_TICKET_ID = re.compile(r"\bCC-[A-Z0-9]{6}\b")
+PAUSE_SECONDS = float(os.getenv("LIVE_LLM_PAUSE_SECONDS", "20"))
+RATE_LIMIT_WAIT_SECONDS = 60
+RATE_LIMIT_RETRIES = 2
+_turns_sent = 0
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 
 SCENARIOS = {
@@ -111,6 +122,22 @@ def live_client():
         yield client
 
 
+def _send_turn(client, session_id: str, message: str):
+    """One chat turn, paced for free-tier rate limits (see the module docstring)."""
+    global _turns_sent
+    if _turns_sent and PAUSE_SECONDS:
+        time.sleep(PAUSE_SECONDS)
+    _turns_sent += 1
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        response = client.post("/api/chat", json={"session_id": session_id, "message": message})
+        rate_limited = response.status_code == 503 and response.json()["error"]["code"] == "llm_rate_limited"
+        if not rate_limited or attempt == RATE_LIMIT_RETRIES:
+            return response
+        print(f"  [provider rate limit: waiting {RATE_LIMIT_WAIT_SECONDS} s and sending the same message again]")
+        time.sleep(RATE_LIMIT_WAIT_SECONDS)
+    return response
+
+
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_live_conversation(live_client, name):
     print(f"\n===== {name} =====")
@@ -118,7 +145,7 @@ def test_live_conversation(live_client, name):
     created_ids: set[str] = set()
     created_masks: set[str] = set()
     for index, message in enumerate(SCENARIOS[name]):
-        response = live_client.post("/api/chat", json={"session_id": f"live-{abs(hash(name))}", "message": message})
+        response = _send_turn(live_client, f"live-{abs(hash(name))}", message)
         print(f"STUDENT: {message}")
         assert response.status_code == 200, response.text
         body = response.json()

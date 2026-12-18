@@ -5,7 +5,8 @@ lines cover both. There are no extra dependencies, and every request and error i
 
 Reliability:
 - Timeouts (LLM_TIMEOUT_SECONDS) stop a slow provider from freezing the chat.
-- One retry for temporary failures (rate limit, 5xx, timeout, network), with a short wait.
+- One retry for temporary failures (rate limit, 5xx, timeout, network), with a short wait. For a
+  rate limit the wait is the one the provider asks for (Retry-After), up to 15 seconds.
 - Permanent failures (bad key, unknown model) are not retried, because retrying cannot fix them.
 
 Privacy: the API key is only placed in the Authorization header. Error details logged here
@@ -41,7 +42,11 @@ PROVIDER_BASE_URLS = {
 }
 
 RETRY_DELAY_SECONDS = 1.0
-MAX_RETRY_AFTER_SECONDS = 3.0
+# Free tiers limit input tokens per minute. Every call sends the system prompt and tool definitions
+# (about 4,000 tokens), so on Groq's free plan the second call of a tool question is often told to
+# wait 5-15 s (measured in the Stage 10 live run). Waiting that long is better than failing the
+# question; the page allows 60 s per answer.
+MAX_RETRY_AFTER_SECONDS = 15.0
 
 
 class OpenAICompatibleProvider:
