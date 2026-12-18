@@ -41,7 +41,9 @@ def error_response(status_code: int, code: str, message: str, details: list | No
 
 def _clean_validation_message(msg: str) -> str:
     # Pydantic prefixes messages from our own validators with "Value error, ".
-    return msg.removeprefix("Value error, ")
+    msg = msg.removeprefix("Value error, ")
+    # Make EmailStr's wording student-friendly (the agent may read this aloud from Stage 5).
+    return msg.replace("value is not a valid email address: ", "Please enter a valid email address. ")
 
 
 def register_exception_handlers(app: FastAPI) -> None:

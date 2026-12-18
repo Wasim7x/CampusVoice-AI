@@ -1,8 +1,13 @@
 """Shared FastAPI dependencies."""
 
-from fastapi import Request
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.services.ticket_service import TicketService
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -12,3 +17,19 @@ def get_app_settings(request: Request) -> Settings:
     own settings (for example, a fake API key) without leaking into other tests.
     """
     return request.app.state.settings
+
+
+def get_db(request: Request) -> Iterator[Session]:
+    """One database session per request, always closed afterwards (even if the request fails)."""
+    session = request.app.state.session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def get_ticket_service(
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> TicketService:
+    return TicketService(db, allowed_email_domains=settings.allowed_email_domain_list)

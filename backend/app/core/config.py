@@ -18,6 +18,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # backend/app/core/config.py -> parents: [0]=core, [1]=app, [2]=backend, [3]=project root
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+DEFAULT_DATABASE_URL = f"sqlite:///{(PROJECT_ROOT / 'data' / 'campusconnect.db').as_posix()}"
 
 LLMProvider = Literal["mock", "groq", "gemini"]
 STTProvider = Literal["browser", "groq_whisper"]
@@ -42,6 +43,17 @@ class Settings(BaseSettings):
 
     # Speech-to-text provider (used from Stage 6).
     stt_provider: STTProvider = "browser"
+
+    # Database. Absolute default path, so the app finds the same file from any working directory.
+    database_url: str = DEFAULT_DATABASE_URL
+
+    # Optional comma-separated list, e.g. "college.edu,student.college.edu".
+    # Empty means any valid email domain is accepted.
+    allowed_email_domains: str = ""
+
+    @property
+    def allowed_email_domain_list(self) -> list[str]:
+        return [d.strip().lower().lstrip("@") for d in self.allowed_email_domains.split(",") if d.strip()]
 
     def _key_for(self, provider: str) -> SecretStr | None:
         return {"groq": self.groq_api_key, "gemini": self.gemini_api_key}.get(provider)

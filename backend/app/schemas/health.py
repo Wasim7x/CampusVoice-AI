@@ -13,15 +13,20 @@ class STTStatus(BaseModel):
     provider: str
 
 
+class DatabaseStatus(BaseModel):
+    ready: bool
+
+
 class Limits(BaseModel):
     max_message_chars: int
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok"]
+    status: Literal["ok", "degraded"]
     app: str
     version: str
     environment: str
+    database: DatabaseStatus
     llm: LLMStatus
     stt: STTStatus
     limits: Limits

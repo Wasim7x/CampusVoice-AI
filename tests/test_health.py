@@ -12,6 +12,7 @@ def test_health_ok(client):
     assert body["status"] == "ok"
     assert body["app"] == "CampusConnect"
     assert body["version"] == __version__
+    assert body["database"] == {"ready": True}
     assert body["llm"] == {"provider": "mock", "model": "", "ready": True}
     assert body["stt"] == {"provider": "browser"}
     assert body["limits"]["max_message_chars"] == 1000

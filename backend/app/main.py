@@ -2,9 +2,10 @@
 
 `create_app()` builds the app in one place:
   1. settings     -> attached to app.state, so tests can inject their own
-  2. error handlers -> one consistent JSON error shape
-  3. API routers  -> everything under /api
-  4. frontend     -> index.html at "/", assets under /static (same origin, so no CORS needed)
+  2. database     -> engine + session factory on app.state; tables created at startup (lifespan)
+  3. error handlers -> one consistent JSON error shape
+  4. API routers  -> everything under /api
+  5. frontend     -> index.html at "/", assets under /static (same origin, so no CORS needed)
 
 Keeping assets under /static (not mounted at "/") means the file server never swallows API
 paths. For example, `GET /api/chat` correctly returns 405 instead of a misleading 404.
@@ -15,16 +16,19 @@ Run from the project root:
 
 import logging
 import mimetypes
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api import chat, health
+from app.api import chat, health, tickets
 from app.core.config import FRONTEND_DIR, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.database.session import create_db_engine, create_session_factory, init_db
 
 logger = logging.getLogger("campusconnect")
 
@@ -33,6 +37,16 @@ logger = logging.getLogger("campusconnect")
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Startup: create the database file/tables. Shutdown: close pooled connections."""
+    engine = app.state.engine
+    init_db(engine)
+    logger.info("Database ready (%s: %s)", engine.url.get_backend_name(), engine.url.database or "in-memory")
+    yield
+    engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -45,12 +59,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="Multilingual AI campus helpdesk voice agent.",
         docs_url="/docs",
         redoc_url=None,
+        lifespan=lifespan,
     )
     app.state.settings = settings
+    # Creating an engine does not open the database yet; that happens at startup in lifespan().
+    app.state.engine = create_db_engine(settings.database_url)
+    app.state.session_factory = create_session_factory(app.state.engine)
 
     register_exception_handlers(app)
     app.include_router(health.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
+    app.include_router(tickets.router, prefix="/api")
 
     if FRONTEND_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

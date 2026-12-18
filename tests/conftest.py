@@ -6,8 +6,12 @@ from app.main import create_app
 
 
 def make_settings(**overrides) -> Settings:
-    """Test settings that ignore the developer's real .env file."""
-    values = {"app_env": "test", "llm_provider": "mock", "stt_provider": "browser"}
+    """Test settings that ignore the developer's real .env file.
+
+    The default database is in-memory SQLite, so tests never touch data/campusconnect.db and every
+    app instance starts empty. Tests that need a real file (e.g. restart persistence) pass their own.
+    """
+    values = {"app_env": "test", "llm_provider": "mock", "stt_provider": "browser", "database_url": "sqlite://"}
     values.update(overrides)
     return Settings(_env_file=None, **values)
 

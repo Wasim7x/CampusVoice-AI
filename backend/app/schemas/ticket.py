@@ -1,0 +1,111 @@
+"""Ticket API contracts.
+
+Three separate models make it explicit what comes in and what goes out:
+- TicketCreate          what a client may send (extra fields such as "status" are rejected)
+- TicketCreatedResponse returned to the person who just created the ticket
+- TicketStatusResponse  returned by the lookup endpoint. That endpoint is unauthenticated (anyone
+                        with the ID can call it), so it omits the name and masks the email.
+"""
+
+import re
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+TICKET_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I: easier to read and say aloud
+TICKET_ID_LENGTH = 6
+TICKET_ID_PATTERN = re.compile(rf"^CC-[{TICKET_ID_ALPHABET}]{{{TICKET_ID_LENGTH}}}$")
+
+NAME_MIN, NAME_MAX = 2, 100
+DESCRIPTION_MIN, DESCRIPTION_MAX = 10, 1000
+
+
+class TicketCategory(StrEnum):
+    PLACEMENT_REGISTRATION = "placement_registration"
+    ELIGIBILITY = "eligibility"
+    DOCUMENTS = "documents"
+    TECHNICAL = "technical"
+    OTHER = "other"
+
+
+class TicketStatus(StrEnum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+
+
+def _collapse_spaces(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip()
+
+
+class TicketCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    student_name: str
+    email: EmailStr
+    category: TicketCategory
+    description: str
+
+    @field_validator("student_name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        value = _collapse_spaces(value)
+        if not value:
+            raise ValueError("Name cannot be empty.")
+        if not NAME_MIN <= len(value) <= NAME_MAX:
+            raise ValueError(f"Name must be between {NAME_MIN} and {NAME_MAX} characters.")
+        if not any(ch.isalpha() for ch in value):  # isalpha() also accepts Hindi letters
+            raise ValueError("Name must contain letters.")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def lowercase_email(cls, value: str) -> str:
+        return value.lower()
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Description cannot be empty.")
+        if len(value) < DESCRIPTION_MIN:
+            raise ValueError(
+                f"Please describe the issue in a little more detail (at least {DESCRIPTION_MIN} characters)."
+            )
+        if len(value) > DESCRIPTION_MAX:
+            raise ValueError(f"Description is too long (maximum {DESCRIPTION_MAX} characters).")
+        return value
+
+
+class _TicketOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    ticket_id: str
+    category: TicketCategory
+    description: str
+    status: TicketStatus
+    email_masked: str
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def mark_utc(cls, value: datetime) -> datetime:
+        # Stored as naive UTC in SQLite; label it so JSON shows "...Z" and browsers convert correctly.
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
+class TicketStatusResponse(_TicketOut):
+    """Lookup response: no name, masked email."""
+
+
+class TicketCreatedResponse(_TicketOut):
+    student_name: str
+    duplicate: bool = Field(
+        default=False,
+        description="True when an identical request was made recently and the existing ticket is returned.",
+    )
+    notice: str = "This is an application-level demo ticket. It has not been sent to a college office."
