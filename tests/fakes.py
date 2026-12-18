@@ -6,7 +6,9 @@ from app.services.llm.base import LLMResponse
 class ScriptedLLM:
     """A fake LLM that returns pre-written responses in order and records every call.
 
-    Each step is a reply string, an LLMResponse (e.g. with tool calls) or an exception to raise.
+    Each step is a reply string, an LLMResponse (e.g. with tool calls), an exception to raise, or a
+    function that receives the messages and returns one of those (to reply using a real tool
+    result, such as a newly created ticket ID).
     This makes agent tests deterministic: no network, no API key, no randomness.
     """
 
@@ -20,6 +22,8 @@ class ScriptedLLM:
         if not self.steps:
             raise AssertionError("ScriptedLLM ran out of scripted steps")
         step = self.steps.pop(0)
+        if callable(step):
+            step = step(list(messages))
         if isinstance(step, Exception):
             raise step
         if isinstance(step, str):

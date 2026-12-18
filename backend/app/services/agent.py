@@ -12,11 +12,16 @@ Design choices:
 - Voice and text both arrive here as text, so there is exactly one agent logic path.
 - The turn is committed to history only after it succeeds. If the LLM fails mid-turn, history is
   unchanged, so a retry starts cleanly.
-- `events` records every tool call and its real result. The UI (Stage 8) renders cards from these
-  events, not from the LLM's wording, so what the student sees as "data" is always real data.
+- `events` records every tool call and its real result. The UI renders cards from these events
+  (for example "Ticket CC-7K4M2Q created"), not from the LLM's wording, so what the student sees
+  as data is always real data.
+- Ticket safety (Stage 5): a pending ticket draft is restored if the turn fails, and a reply that
+  mentions a ticket ID which no tool returned and the student never typed is replaced, because
+  an LLM's success message is not proof that anything happened.
 """
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -28,11 +33,23 @@ from app.services.llm.base import ChatMessage, LLMProvider
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
 from app.tools.registry import ToolContext, ToolRegistry
+from app.tools.ticket_tools import CONFIRM_QUESTION, ticket_summary
 
 logger = logging.getLogger("campusconnect.agent")
 
 MAX_TOOL_ROUNDS = 4
 FALLBACK_REPLY = "Sorry, I couldn't put together an answer just now. Could you rephrase your question?"
+
+# Anything that looks like a ticket ID, including invalid ones such as CC-000000.
+_TICKET_ID_LIKE = re.compile(r"\b[Cc]{2}[-\s]?[A-Z0-9]{6}\b")
+UNVERIFIED_TICKET_REPLY = {
+    "en": "Sorry, I couldn't verify the ticket details for that answer, so I won't give you a ticket ID "
+          "I can't confirm. Please ask me again, or ask me to check a ticket's status with its ID.",
+    "hi": "माफ़ कीजिए, मैं उस जवाब के टिकट विवरण की पुष्टि नहीं कर सका, इसलिए मैं बिना पुष्टि वाला टिकट आईडी "
+          "नहीं दूँगा। कृपया दोबारा पूछें, या अपने टिकट आईडी से उसका स्टेटस जाँचने को कहें।",
+    "hinglish": "Sorry, main us jawab ke ticket details verify nahi kar paya, isliye main bina confirm kiya "
+                "ticket ID nahi dunga. Please dobara poochiye, ya apne ticket ID se status check karne ko kahiye.",
+}
 
 
 @dataclass
@@ -48,6 +65,8 @@ class AgentResult:
     reply: str
     language: Language
     events: list[ToolEventRecord] = field(default_factory=list)
+    # Set when this turn prepared a ticket draft: the details the student is being asked to confirm.
+    pending_ticket: dict[str, str] | None = None
 
 
 class Agent:
@@ -66,6 +85,18 @@ class Agent:
         self.max_tool_rounds = max_tool_rounds
 
     def run_turn(self, session: ConversationSession, user_text: str) -> AgentResult:
+        turn = session.turns + 1
+        session.expire_pending(turn)
+        pending_before = session.pending_ticket
+        try:
+            return self._run_turn(session, user_text, turn)
+        except Exception:
+            # The turn failed (e.g. the LLM became unavailable), so the student never saw its reply.
+            # Restore the draft as it was, so a confirmation question they never saw can't be answered.
+            session.pending_ticket = pending_before
+            raise
+
+    def _run_turn(self, session: ConversationSession, user_text: str, turn: int) -> AgentResult:
         language = detect_language(user_text)
         system = ChatMessage(
             role="system",
@@ -78,7 +109,7 @@ class Agent:
         )
         new_messages: list[ChatMessage] = [ChatMessage(role="user", content=user_text)]
         tools = self.registry.schemas() or None
-        context = ToolContext(session=session)
+        context = ToolContext(session=session, user_message=user_text, turn=turn)
         events: list[ToolEventRecord] = []
         reply = ""
 
@@ -108,6 +139,9 @@ class Agent:
         if not reply:
             logger.warning("LLM returned no usable text; sending fallback reply")
             reply = FALLBACK_REPLY
+        if _has_unverified_ticket_id(reply, [*session.history, *new_messages]):
+            logger.warning("Reply mentioned a ticket ID that no tool returned; replaced it")
+            reply = UNVERIFIED_TICKET_REPLY[language]
 
         new_messages.append(ChatMessage(role="assistant", content=reply))
         session.commit_turn(new_messages)
@@ -115,4 +149,30 @@ class Agent:
             "Turn %d done (language=%s, tools=%s)",
             session.turns, language, [e.tool for e in events] or "none",
         )
-        return AgentResult(reply=reply, language=language, events=events)
+        pending = session.pending_ticket
+        pending_summary = None
+        if pending is not None and pending.prepared_turn == turn:
+            pending_summary = {**ticket_summary(pending.data), "question": CONFIRM_QUESTION}
+        return AgentResult(reply=reply, language=language, events=events, pending_ticket=pending_summary)
+
+
+def _canonical_id(raw: str) -> str:
+    return "CC-" + re.sub(r"[^A-Z0-9]", "", raw.upper())[2:]
+
+
+def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:
+    """True if the reply names a ticket ID that is not in any tool result or student message.
+
+    IDs can legitimately come from create_support_ticket / get_ticket_status results or from the
+    student typing their own ID. Anything else was produced by the model, so it must not be shown.
+    """
+    mentioned = {_canonical_id(m) for m in _TICKET_ID_LIKE.findall(reply)}
+    if not mentioned:
+        return False
+    known = {
+        _canonical_id(m)
+        for msg in messages
+        if msg.role in ("user", "tool") and msg.content
+        for m in _TICKET_ID_LIKE.findall(msg.content)
+    }
+    return not mentioned <= known

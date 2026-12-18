@@ -24,11 +24,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from app.core.errors import AppError
+from app.schemas.ticket import TicketCreate
 from app.services.llm.base import ChatMessage
 
 SESSION_TTL_SECONDS = 2 * 60 * 60
 MAX_SESSIONS = 500
 MAX_HISTORY_MESSAGES = 24
+
+
+@dataclass(frozen=True)
+class PendingTicket:
+    """Validated ticket details that were shown to the student and await their yes or no.
+
+    Frozen: a change (for example, asking again) replaces the object, so the agent can restore the
+    previous draft exactly if a turn fails halfway.
+    """
+
+    data: TicketCreate
+    prepared_turn: int  # the turn in which the summary was shown to the student
 
 
 @dataclass
@@ -37,7 +50,15 @@ class ConversationSession:
     last_active: float
     history: list[ChatMessage] = field(default_factory=list)
     turns: int = 0
+    # Server-side only: the browser cannot create or alter a draft, only answer yes or no.
+    pending_ticket: PendingTicket | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def expire_pending(self, current_turn: int) -> None:
+        """A draft can only be confirmed in the turn right after it was shown. Older drafts are
+        dropped, so a later, unrelated "yes" can never create a forgotten ticket."""
+        if self.pending_ticket is not None and self.pending_ticket.prepared_turn < current_turn - 1:
+            self.pending_ticket = None
 
     def commit_turn(self, messages: list[ChatMessage], max_messages: int = MAX_HISTORY_MESSAGES) -> None:
         """Add one completed turn (user message, any tool calls/results, final reply)."""

@@ -183,6 +183,48 @@ button, textarea { font: inherit; color: inherit; }
   color: var(--color-muted);
 }
 
+/* ---------- Action cards (built from server data, not from the AI's text) ---------- */
+
+.action-card {
+  align-self: flex-start;
+  width: min(100%, 420px);
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--color-border);
+  border-left: 4px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
+}
+.action-card--ticket { border-left-color: var(--color-success); }
+.action-card--inactive { opacity: 0.65; }
+.action-card h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+.action-card dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.2rem 0.75rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+.action-card dt { color: var(--color-muted); }
+.action-card dd { margin: 0; }
+.action-card-id {
+  margin: 0 0 0.5rem;
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--color-success);
+}
+.action-card-note { margin: 0.6rem 0 0; font-size: 0.85rem; color: var(--color-muted); }
+.action-card-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.btn-primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+}
+.btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
 /* Typing indicator */
 .typing {
   display: flex;

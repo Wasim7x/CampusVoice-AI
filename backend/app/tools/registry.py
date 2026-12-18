@@ -24,7 +24,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from app.core.errors import AppError
+from app.core.errors import AppError, clean_validation_message
 from app.services.llm.base import ToolCall
 
 logger = logging.getLogger("campusconnect.tools")
@@ -34,9 +34,11 @@ _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 @dataclass
 class ToolContext:
-    """Per-turn information a tool may need (for example, which conversation it belongs to)."""
+    """Per-turn information a tool may need. Set by the agent, never by the LLM."""
 
     session: Any  # ConversationSession; typed loosely to avoid an import cycle
+    user_message: str = ""  # the student's message in this turn (used to check a confirmation)
+    turn: int = 0  # this turn's number in the conversation (1, 2, 3...)
 
 
 @dataclass
@@ -84,7 +86,7 @@ class ToolRegistry:
                 "function": {
                     "name": tool.name,
                     "description": tool.description,
-                    "parameters": _clean_schema(tool.args_model.model_json_schema()),
+                    "parameters": _clean_schema(_inline_refs(tool.args_model.model_json_schema())),
                 },
             }
             for tool in self._tools.values()
@@ -126,6 +128,8 @@ class ToolRegistry:
             raw_args = json.loads(call.arguments or "{}")
         except json.JSONDecodeError:
             return ToolResult(ok=False, error="Tool arguments were not valid JSON.")
+        if raw_args is None:  # some models send "null" for a tool without arguments
+            raw_args = {}
         if not isinstance(raw_args, dict):
             return ToolResult(ok=False, error="Tool arguments must be a JSON object.")
 
@@ -133,7 +137,7 @@ class ToolRegistry:
             args = tool.args_model.model_validate(raw_args)
         except ValidationError as exc:
             issues = "; ".join(
-                f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {e['msg'].removeprefix('Value error, ')}"
+                f"{'.'.join(str(p) for p in e['loc']) or 'arguments'}: {clean_validation_message(e['msg'])}"
                 for e in exc.errors()
             )
             logger.info("Tool %s rejected invalid arguments", tool.name)
@@ -142,6 +146,7 @@ class ToolRegistry:
         try:
             data = tool.handler(args, context)
         except AppError as exc:  # expected, user-facing failures from our services
+            logger.info("Tool %s returned an error (code=%s)", tool.name, exc.code)  # code only: messages may hold user data
             return ToolResult(ok=False, error=exc.message)
         except Exception:
             logger.exception("Tool %s failed unexpectedly", tool.name)
@@ -149,6 +154,26 @@ class ToolRegistry:
 
         logger.info("Tool %s succeeded", tool.name)
         return ToolResult(ok=True, data=data)
+
+
+def _inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
+    """Replace "$ref": "#/$defs/X" with the definition itself (for example the ticket category enum).
+    Several providers' tool-calling APIs reject or ignore $ref, and a flat schema is easier for a
+    model to follow."""
+    defs = schema.get("$defs", {})
+
+    def resolve(node: Any) -> Any:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                merged = {**defs[ref.removeprefix("#/$defs/")], **{k: v for k, v in node.items() if k != "$ref"}}
+                return resolve(merged)
+            return {k: resolve(v) for k, v in node.items() if k != "$defs"}
+        if isinstance(node, list):
+            return [resolve(v) for v in node]
+        return node
+
+    return resolve(schema)
 
 
 def _clean_schema(schema: dict[str, Any]) -> dict[str, Any]:

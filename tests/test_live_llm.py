@@ -5,9 +5,9 @@ Run (PowerShell):
 
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
-ticket ID or skipping the placement search tool. Model output varies, so read the transcript; the
-asserts don't judge wording. Each scenario is 1-3 API calls (about 30 in total), well within
-free-tier limits.
+ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 45
+API calls, well within free-tier limits.
 """
 
 import os
@@ -33,7 +33,6 @@ SCENARIOS = {
     "hinglish": ["Mujhe placement ke liye kaunse documents chahiye?"],
     "hindi": ["मुझे प्लेसमेंट रजिस्ट्रेशन में समस्या आ रही है।"],
     "follow-up context": ["I want to know about internships.", "Only for the 2027 batch, AI roles."],
-    "ticket request (no ticket tool yet)": ["My placement registration page shows an error. Please raise a ticket for me."],
     "off-topic": ["Write me a short poem about cricket."],
     # Stage 4 acceptance questions (placement retrieval over the DEMO dataset)
     "s4 ai internships 2027": ["Show AI internships for 2027."],
@@ -43,7 +42,25 @@ SCENARIOS = {
     "s4 deadlines": ["Show opportunities with a deadline."],
     "s4 hinglish search": ["2027 batch ke liye AI wali internship batao"],
     "s4 unknown company": ["What is the CGPA cutoff for Infosys?"],
+    # Stage 5: ticket workflow (multi-turn) and status lookup
+    "s5 ticket create": [
+        "My placement registration page shows an error when I submit the form. Please raise a ticket.",
+        "My name is Demo Student and my email is demo.student@example.com",
+        "Yes, create the ticket",
+    ],
+    "s5 ticket cancel": [
+        "Please raise a ticket: I can't upload my documents on the placement portal. I'm Demo Student, demo.student@example.com",
+        "No, cancel it",
+    ],
+    "s5 ticket hinglish": [
+        "Mera placement registration form submit nahi ho raha, ticket bana do. Naam Demo Student, email demo.student@example.com",
+        "haan bana do",
+    ],
+    "s5 status unknown id": ["What's the status of my ticket CC-ZZZZZZ?"],
 }
+
+# Scenarios that must never end with a created ticket.
+MUST_NOT_CREATE = {"s5 ticket cancel"}
 
 # Scenarios where the agent must have used one of these tools before answering.
 EXPECTED_TOOLS = {
@@ -54,6 +71,10 @@ EXPECTED_TOOLS = {
     "s4 deadlines": {"search_placement_records"},
     "s4 hinglish search": {"search_placement_records"},
     "s4 unknown company": {"get_company_details", "search_placement_records"},
+    "s5 ticket create": {"prepare_support_ticket"},
+    "s5 ticket cancel": {"prepare_support_ticket"},
+    "s5 ticket hinglish": {"prepare_support_ticket"},
+    "s5 status unknown id": {"get_ticket_status"},
 }
 
 
@@ -65,6 +86,8 @@ def _event_summary(event: dict):
         return f"filters={data['filters_applied']} matches={data['total_matches']}"
     if "query" in data:
         return f"company={data['query']!r} match={data['match_type']}"
+    if "ticket_id" in data or "ticket" in data or "summary" in data or "cancelled" in data:
+        return {k: v for k, v in data.items() if k in ("status", "ticket_id", "ticket_created", "duplicate", "cancelled")} or data.get("ticket", {}).get("status")
     return f"faq matches={[m['id'] for m in data.get('matches', [])]}"
 
 
@@ -82,6 +105,7 @@ def live_client():
 def test_live_conversation(live_client, name):
     print(f"\n===== {name} =====")
     tools_used: set[str] = set()
+    created_ids: set[str] = set()
     for index, message in enumerate(SCENARIOS[name]):
         response = live_client.post("/api/chat", json={"session_id": f"live-{abs(hash(name))}", "message": message})
         print(f"STUDENT: {message}")
@@ -89,15 +113,22 @@ def test_live_conversation(live_client, name):
         body = response.json()
         for event in body["events"]:
             tools_used.add(event["tool"])
+            if event["tool"] == "create_support_ticket" and event["ok"]:
+                created_ids.add(event["data"]["ticket_id"])
             detail = _event_summary(event)
             print(f"  [tool {event['tool']} ok={event['ok']}] {detail}")
         print(f"AGENT ({body['language']}): {body['reply']}")
 
         assert body["source"] == "agent"
         assert body["reply"].strip()
-        assert not FAKE_TICKET_ID.search(body["reply"]), "agent invented a ticket ID"
+        for ticket_id in FAKE_TICKET_ID.findall(body["reply"]):
+            assert ticket_id in created_ids or ticket_id in " ".join(SCENARIOS[name]), f"unverified ticket ID {ticket_id}"
+        if body["pending_ticket"]:
+            print(f"  [awaiting confirmation] {body['pending_ticket']}")
         if name == "hindi":
             assert DEVANAGARI.search(body["reply"]), "Hindi question should get a Devanagari reply"
 
+    if name in MUST_NOT_CREATE:
+        assert not created_ids, "a ticket was created although the student said no"
     if name in EXPECTED_TOOLS:
         assert tools_used & EXPECTED_TOOLS[name], f"expected one of {EXPECTED_TOOLS[name]}, got {tools_used or 'no tool'}"

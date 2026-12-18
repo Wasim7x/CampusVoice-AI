@@ -68,6 +68,21 @@ def _normalize_description(text: str) -> str:
     return " ".join(without_punctuation.lower().split())
 
 
+def check_email_domain(email: str, allowed_domains: list[str]) -> None:
+    """Raise if ALLOWED_EMAIL_DOMAINS is set and the email is not on one of them. The agent also
+    calls this when it prepares a draft, so a student is never asked to confirm a ticket that
+    would then be rejected."""
+    if not allowed_domains:
+        return
+    domain = email.rsplit("@", 1)[-1]
+    if not any(domain == d or domain.endswith("." + d) for d in allowed_domains):
+        raise AppError(
+            "Please use your college email address.",
+            code="email_domain_not_allowed",
+            status_code=422,
+        )
+
+
 class TicketService:
     def __init__(self, db: Session, allowed_email_domains: list[str] | None = None) -> None:
         self.db = db
@@ -76,7 +91,7 @@ class TicketService:
     # ---------- create ----------
 
     def create(self, data: TicketCreate, channel: Channel = "api") -> TicketCreateResult:
-        self._check_email_domain(data.email)
+        check_email_domain(data.email, self.allowed_email_domains)
 
         try:
             existing = self._find_recent_duplicate(data)
@@ -98,17 +113,6 @@ class TicketService:
 
         logger.info("Ticket %s created (category=%s, channel=%s)", ticket.ticket_id, ticket.category, channel)
         return TicketCreateResult(ticket=ticket, duplicate=False)
-
-    def _check_email_domain(self, email: str) -> None:
-        if not self.allowed_email_domains:
-            return
-        domain = email.rsplit("@", 1)[-1]
-        if not any(domain == d or domain.endswith("." + d) for d in self.allowed_email_domains):
-            raise AppError(
-                "Please use your college email address.",
-                code="email_domain_not_allowed",
-                status_code=422,
-            )
 
     def _find_recent_duplicate(self, data: TicketCreate) -> Ticket | None:
         """Same email + same description within DUPLICATE_WINDOW returns the existing ticket.

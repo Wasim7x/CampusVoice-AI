@@ -24,7 +24,7 @@ class ChatRequest(BaseModel):
 
 
 class ToolEvent(BaseModel):
-    """A tool the agent actually ran this turn, with its real result (for UI cards from Stage 8)."""
+    """A tool the agent actually ran this turn, with its real result (the UI builds cards from these)."""
 
     tool: str
     ok: bool
@@ -39,3 +39,14 @@ class ChatResponse(BaseModel):
     source: Literal["mock", "agent"]
     language: Literal["en", "hi", "hinglish"]
     events: list[ToolEvent] = []
+    # Present when the agent has drafted a ticket and is asking the student to confirm it.
+    # The UI shows these details with Yes / No buttons; the draft itself stays on the server.
+    pending_ticket: "PendingTicketSummary | None" = None
+
+
+class PendingTicketSummary(BaseModel):
+    student_name: str
+    email: str
+    category: str
+    description: str
+    question: str

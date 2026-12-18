@@ -41,12 +41,17 @@ def _collapse_spaces(value: str) -> str:
 
 
 class TicketCreate(BaseModel):
+    """Used by both the REST API and the agent's prepare_support_ticket tool: one set of rules."""
+
     model_config = ConfigDict(extra="forbid")
 
-    student_name: str
-    email: EmailStr
-    category: TicketCategory
-    description: str
+    student_name: str = Field(description="The student's full name, exactly as they gave it.")
+    email: EmailStr = Field(description="The student's email address, exactly as they gave it.")
+    category: TicketCategory = Field(
+        description="placement_registration, eligibility, documents, technical (portal/login/website "
+                    "problems) or other."
+    )
+    description: str = Field(description="What the problem is, in the student's words (10-1000 characters).")
 
     @field_validator("student_name")
     @classmethod

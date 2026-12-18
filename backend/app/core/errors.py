@@ -39,10 +39,10 @@ def error_response(status_code: int, code: str, message: str, details: list | No
     return JSONResponse(status_code=status_code, content=body)
 
 
-def _clean_validation_message(msg: str) -> str:
+def clean_validation_message(msg: str) -> str:
     # Pydantic prefixes messages from our own validators with "Value error, ".
     msg = msg.removeprefix("Value error, ")
-    # Make EmailStr's wording student-friendly (the agent may read this aloud from Stage 5).
+    # Make EmailStr's wording student-friendly (the agent may read it aloud).
     return msg.replace("value is not a valid email address: ", "Please enter a valid email address. ")
 
 
@@ -57,7 +57,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         for err in exc.errors():
             # loc looks like ("body", "message"); drop the "body"/"query" prefix for readability.
             field = ".".join(str(part) for part in err.get("loc", ())[1:]) or "body"
-            details.append({"field": field, "issue": _clean_validation_message(err.get("msg", "Invalid value."))})
+            details.append({"field": field, "issue": clean_validation_message(err.get("msg", "Invalid value."))})
         message = details[0]["issue"] if len(details) == 1 else "Some fields are missing or invalid."
         return error_response(422, "validation_error", message, details)
 

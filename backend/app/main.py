@@ -39,6 +39,7 @@ from app.services.prompt_builder import load_system_template
 from app.services.session_store import SessionStore
 from app.tools.knowledge_tools import register_knowledge_tools
 from app.tools.registry import ToolRegistry
+from app.tools.ticket_tools import register_ticket_tools
 
 logger = logging.getLogger("campusconnect")
 
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.faqs = FaqService(JsonDataSource(settings.faq_data_file, FaqDataset, "placement FAQs"))
     app.state.tool_registry = ToolRegistry()
     register_knowledge_tools(app.state.tool_registry, app.state.placements, app.state.faqs)
+    register_ticket_tools(app.state.tool_registry, app.state.session_factory, settings.allowed_email_domain_list)
     app.state.sessions = SessionStore()
     app.state.system_template = load_system_template()
 

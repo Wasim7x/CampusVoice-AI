@@ -51,7 +51,7 @@ def record_ids(data: dict) -> set[str]:
 def test_llm_receives_tools_and_knowledge_rules():
     _, llm = ask("hello", "Hi! How can I help?")
     first = llm.calls[0]
-    assert [t["function"]["name"] for t in first["tools"]] == [
+    assert [t["function"]["name"] for t in first["tools"]][:3] == [
         "search_placement_records", "get_company_details", "search_faqs"]
     system = first["messages"][0].content
     assert "search_placement_records" in system

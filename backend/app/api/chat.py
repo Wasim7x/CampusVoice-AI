@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Response, status
 
 from app.api.deps import get_agent, get_session_store
-from app.schemas.chat import SESSION_ID_PATTERN, ChatRequest, ChatResponse, ToolEvent
+from app.schemas.chat import SESSION_ID_PATTERN, ChatRequest, ChatResponse, PendingTicketSummary, ToolEvent
 from app.services.agent import Agent
 from app.services.session_store import SessionStore
 
@@ -25,6 +25,7 @@ def chat(
         source="mock" if agent.llm.name == "mock" else "agent",
         language=result.language,
         events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
+        pending_ticket=PendingTicketSummary(**result.pending_ticket) if result.pending_ticket else None,
     )
 
 
@@ -33,6 +34,6 @@ def clear_session(
     session_id: Annotated[str, Path(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN)],
     sessions: Annotated[SessionStore, Depends(get_session_store)],
 ) -> Response:
-    """Forget a conversation (history and, from Stage 5, any pending ticket draft). Idempotent."""
+    """Forget a conversation: its history and any pending ticket draft. Idempotent."""
     sessions.clear(session_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

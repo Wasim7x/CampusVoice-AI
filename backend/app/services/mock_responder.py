@@ -19,8 +19,9 @@ def mock_reply(message: str) -> str:
 
     if words & _SUPPORT_WORDS:
         return (
-            "[Mock mode] It sounds like you need support. Ticket creation is not connected yet, "
-            "so no ticket has been created."
+            "[Mock mode] It sounds like you need support, but no AI model is configured, so I can't "
+            "raise or look up tickets from chat, and no ticket has been created. You can still use the "
+            "ticket API, or configure an AI model in .env."
         )
     if words & _PLACEMENT_WORDS:
         return (

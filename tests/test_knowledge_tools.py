@@ -36,9 +36,9 @@ def execute(app, name: str, args) -> dict:
 
 # ---------- registration and prompt ----------
 
-def test_three_read_only_tools_are_registered(app):
+def test_knowledge_tools_are_registered(app):
     registry = app.state.tool_registry
-    assert registry.names() == ["search_placement_records", "get_company_details", "search_faqs"]
+    assert registry.names()[:3] == ["search_placement_records", "get_company_details", "search_faqs"]
     for schema in registry.schemas():
         assert "title" not in json.dumps(schema["function"]["parameters"])
 
