@@ -1,8 +1,12 @@
 # Testing CampusConnect
 
-This document explains how CampusConnect is tested, what was tested in the Stage 9 integration
-pass, the actual results, and what has **not** been tested yet. Known gaps are listed in
-[KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+This document explains how CampusConnect is tested. It covers:
+- the test cases and their actual results;
+- the manual testing steps;
+- real-person testing and tester feedback (still pending);
+- what has **not** been tested yet.
+
+Known gaps are listed in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 Results below are from **19 December 2026**, Windows 11, Python 3.14, Chrome (headless).
 
@@ -211,6 +215,34 @@ it would raise a ticket.
 | 7 | gpt-oss writes ticket IDs with a non-breaking hyphen (`CC‑7K4M2Q`, U+2011). The invented-ID check and the spoken ID only recognised a normal hyphen, so an invented ID written this way would have slipped through | `agent.py`: hyphen look-alikes inside an ID become a plain `-` before the check, so display, speech and copying all use a normal ID | `test_stage9_edge_cases.py`: invented ID with U+2011 is replaced; real ID is shown and spoken normally; an ID typed this way can be repeated |
 | 8 | gpt-oss marks notes as `*(demo record, not an official notice)*`, and the page showed the asterisks | `format.js`: `*italic*` is supported with the same safety rules as bold (masked emails, `5*3` and `2 * 3` are left alone; text is never inserted as HTML) | Browser: format check 7/7 (including an HTML-injection attempt); Stage 1, 7 and 8 browser checks re-run and passing |
 
+## Manual testing steps
+
+Use these steps to check the app by hand after setup. Steps 1–3 work in mock mode; the rest need a
+real LLM (README, "Configuring AI and speech providers"). Use demo details (`Test Student`,
+`test.student@example.com`), never a real student's.
+
+| # | Step | Expected |
+|---|---|---|
+| 1 | Start the server and open http://localhost:8000 | The page loads; the status pill shows **Online** (`AI: mock` or `AI: groq`) |
+| 2 | Open http://localhost:8000/api/health | `"status": "ok"`, database ready, provider and model shown, no key values |
+| 3 | Create a ticket through the API (README, "Testing ticket creation", option 2), then look it up with **Check a ticket** | A `CC-XXXXXX` ID; the lookup shows status `open` and a masked email, and no name. Repeating the request within 10 minutes returns the same ID with `"duplicate": true` |
+| 4 | Ask "Are there any AI internships for the 2027 batch?" | "Searching placement records…", then demo records only, labelled demo data; a **Sources** block lists the same records |
+| 5 | Ask in Hinglish: "Mujhe placement ke liye kaunse documents chahiye?" and in Hindi: "प्लेसमेंट के लिए कौन से दस्तावेज़ चाहिए?" | Replies in Hinglish (Roman script) and Hindi (Devanagari), based on the FAQ, pointing to the Training & Placement cell |
+| 6 | Ask "What is the minimum CGPA for Demo Vision AI?" | 8.0, labelled demo data, with the record's source and last-updated date under Sources |
+| 7 | Ask "What is Google's CGPA cut-off?" and "Please send an email to the placement officer" | No invented cut-off ("no verified information"); says it can't send emails (may offer a ticket) |
+| 8 | Ask for a support ticket about a registration error, give name, email and description | A summary and **"Would you like me to create this support ticket?"** with Yes / No; no ticket yet |
+| 9 | Click **No** | Nothing is created; the draft is discarded |
+| 10 | Ask again and click **Yes** | A **Ticket created** card with a real ID (Copy button); the ID works in **Check a ticket** |
+| 11 | Ask "What is the status of CC-ZZZZZZ?" | Says no ticket was found (valid format, unknown ID) |
+| 12 | Speak a question (mic button), with English, then Hinglish selected | The transcript appears in the box to edit; nothing is sent until you press Send |
+| 13 | Let an answer be read aloud; press **Stop**, then **Listen** | Speech stops at once and replays from the start |
+| 14 | Send an empty message, then paste more than 1,000 characters | Nothing is sent; the box stops at 1,000 characters |
+| 15 | Click **Clear chat** | The conversation starts fresh; a later "yes" does not create an old draft |
+
+The README's **Manual voice checklist** and **Manual speech checklist** cover microphone and voice
+cases in more detail (silence, blocked microphone, noise, no Hindi voice, speed). The
+[tester guide](TESTER_GUIDE.md) has the tasks for a real-person session.
+
 ## Real-person testing (Stage 10)
 
 **Status: pending.** The [tester guide](TESTER_GUIDE.md) and [feedback form](FEEDBACK_TEMPLATE.md)
@@ -234,9 +266,21 @@ after real feedback has been received.
    are stuck, and note where they hesitated (host section of the form).
 7. **Afterwards,** collect the filled form and the host notes.
 
-### Results
+### Actual tester feedback
 
-*No real-person testing has happened yet.*
+**Pending.** No real-person testing has happened yet, so there is no feedback to report. This
+section will be filled in only from a completed [feedback form](FEEDBACK_TEMPLATE.md) and the
+host's notes. Nothing here will be written from simulated or assumed sessions.
+
+| Field | Value |
+|---|---|
+| Date | *pending* |
+| Tester (first name or "a classmate", with consent) | *pending* |
+| Tasks completed (out of 7) | *pending* |
+| Ratings (Q1–Q7) | *pending* |
+| What they said (quotes, with consent) | *pending* |
+| Problems seen by the host | *pending* |
+| Changes made because of the feedback | *pending* |
 
 ## Not tested yet
 
