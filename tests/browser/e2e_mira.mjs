@@ -477,6 +477,31 @@ const scenarios = {
     check("wait (voice): no page errors", voice.errors.length === 0, voice.errors.join(" | "));
     await voice.context.close();
   },
+
+  // Speaking naturally: a breath mid-sentence must not cut the question in two, a finished sentence
+  // still ends the turn after the usual short pause, and an unsure transcript is flagged to the agent.
+  async natural_pauses_and_unsure_words() {
+    const { page, context, errors, chatBodies } = await newPage({ mic: "osc" });
+    await page.evaluate(() => {
+      window.__utterances.push(
+        { parts: [{ text: "I want to know about", after: 200 }, { text: "computer vision internships", after: 2300 }] },
+        { parts: [{ text: "What internships are there", after: 200 }, { text: "for 2027", after: 2600 }] },
+        { text: "computer fishing internships", confidence: 0.3 },
+      );
+    });
+    await page.click("#start-voice");
+    const voiceBodies = () => chatBodies.map((b) => JSON.parse(b || "{}")).filter((b) => b.input_mode === "voice");
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 3, null, { timeout: 30000 }).catch(() => {});
+    const sent = voiceBodies();
+    check("pauses: a breath after \"about\" doesn't cut the question; it is sent whole",
+      sent[0]?.message === "I want to know about computer vision internships", JSON.stringify(sent[0]));
+    check("pauses: a finished sentence still ends the turn after the usual short pause",
+      sent[1]?.message === "What internships are there", JSON.stringify(sent[1]));
+    check("unsure: a clear transcript is not flagged", !sent[0]?.speech_uncertain && !sent[1]?.speech_uncertain);
+    check("unsure: a low-confidence transcript is sent with speech_uncertain", sent[2]?.speech_uncertain === true, JSON.stringify(sent[2]));
+    check("pauses: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
 };
 
 for (const [name, run] of Object.entries(scenarios)) {

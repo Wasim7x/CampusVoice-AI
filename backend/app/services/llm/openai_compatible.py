@@ -15,6 +15,9 @@ Reliability:
   of holding the student for minutes. A call never spends more than MAX_CALL_SECONDS in total.
 - Before each wait, notify_wait() tells the chat page how long, so it can show it.
 - Permanent failures (bad key, unknown model) are not retried, because retrying cannot fix them.
+- A broken tool call (400 "tool_use_failed": Groq could not parse the tool call the model wrote)
+  is asked for once more, at once. It is a slip in one generated answer, not in the request: in a
+  live run on 19 Dec 2026 the same request failed once and then worked.
 
 Privacy: the API key is only placed in the Authorization header. Error details logged here
 include the status code and the provider's error type, never the request or response bodies
@@ -139,6 +142,7 @@ class OpenAICompatibleProvider:
     def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any]:
         started = self._clock()
         attempt = 0
+        regenerated = False  # one more try after a broken tool call
         while True:
             backoff = RETRY_DELAY_SECONDS * (2 ** attempt)  # 1 s, 2 s, 4 s ...
             asked: float | None = None
@@ -159,6 +163,10 @@ class OpenAICompatibleProvider:
                 asked = _retry_seconds(http_response)
                 error = self._error_for(http_response, asked)
 
+            if error.detail.endswith("(tool_use_failed)") and not regenerated:
+                regenerated = True
+                logger.warning("LLM call failed (%s); asking once more", error.detail)
+                continue
             if not isinstance(error, (LLMRateLimitError, LLMUnavailableError)):
                 logger.warning("LLM call failed: %s", error.detail)
                 raise error

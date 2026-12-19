@@ -180,7 +180,9 @@ def test_requests_stay_small_through_a_realistic_conversation(app):
             say(client, message)
 
     sizes = [_request_chars(c["messages"], c["tools"]) for c in llm.calls]
-    assert max(sizes) < 16000, sizes
+    # Was < 16,000 (largest 15,770). The conversational ticket rules and the short-reply / one-question
+    # rules added ~540 characters (~130 tokens) to every call: largest now ~16,300.
+    assert max(sizes) < 16500, sizes
     # Later turns are not much bigger than early ones: old records are not resent.
     assert sizes[-1] - sizes[0] < 4500, sizes
 

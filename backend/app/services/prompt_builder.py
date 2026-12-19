@@ -9,6 +9,10 @@ language to reply in, and why. Saying why matters: "the student just asked for H
 student has just switched to Hinglish" tells the model to switch firmly; "the message is too short
 to tell" tells it to stay in the current one. The line sits in the prompt's last section, "This
 message", because the instruction read last is the one a model follows most reliably.
+
+The same section says how the message arrived (typed, or spoken: then the reply is written for
+listening, and an unsure transcript is checked with the student, not guessed at) and, when a
+support ticket is unfinished, which details are saved and whether the student is still on it.
 """
 
 from datetime import date
@@ -70,15 +74,22 @@ def language_hint(language: Language, reason: LanguageReason = "words", previous
 INPUT_HINTS = {
     "text": "The student typed their latest message.",
     "voice": (
-        "The student's latest message came from speech recognition, so it may contain mistakes, "
-        "especially in names, email addresses, ticket IDs and Hinglish words. If something important "
-        "is unclear or looks wrong, ask them to repeat it or type it. Spoken emails may look like "
-        "\"name dot surname at gmail dot com\": turn that into a normal address and read it back. "
-        "This may be a live voice conversation, so answer in 1 to 3 short spoken sentences without "
-        "lists or symbols, and ask at most one question at a time. To list opportunities, name them "
-        "(role and company only) in one or two sentences."
+        "The student is talking to you by voice and your reply will be spoken aloud. Their message "
+        "came from speech recognition, which can mishear names, emails, IDs and Hinglish words: if a word "
+        "doesn't fit, don't silently swap in your own guess; ask, e.g. \"Did you mean computer vision "
+        "internships?\". Write for listening: 1 to 3 short conversational sentences with natural "
+        "transitions, no lists, numbering, dashes or symbols, at most one question. To list "
+        "opportunities from a tool result, name a few in one flowing sentence (\"There's a … internship "
+        "at …, a … role at … and …\"), then ask which one they'd like to hear about."
     ),
 }
+# Added when the page reports the recognizer was unsure about this message, or that its start or
+# end may be missing (the student interrupted Mira, or the recording hit its time limit).
+SPEECH_UNCERTAIN_HINT = (
+    "The speech recognizer was unsure about this message, or part of it may be missing: if a name, "
+    "email, company or anything else important could be misheard, ask the student to repeat or "
+    "confirm it instead of answering on a guess."
+)
 
 
 def load_system_template(path: Path = PROMPT_FILE) -> Template:
@@ -94,11 +105,17 @@ def build_system_prompt(
     input_mode: str = "text",
     language_reason: LanguageReason = "words",
     previous_language: Language | None = None,
+    speech_uncertain: bool = False,
+    ticket_note: str | None = None,
 ) -> str:
+    input_hint = INPUT_HINTS[input_mode]
+    if speech_uncertain and input_mode == "voice":
+        input_hint += " " + SPEECH_UNCERTAIN_HINT
     # substitute() (not safe_substitute) fails loudly if the template and code drift apart.
     return template.substitute(
         today=today.strftime("%d %B %Y"),
         language_hint=language_hint(language, language_reason, previous_language),
-        input_hint=INPUT_HINTS[input_mode],
+        input_hint=input_hint,
+        ticket_note=f"\n- {ticket_note}" if ticket_note else "",
         capabilities=capabilities,
     )

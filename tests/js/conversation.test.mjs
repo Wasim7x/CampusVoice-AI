@@ -100,7 +100,7 @@ test("a spoken turn: listen -> thinking -> speaking -> listening again, sent as 
   conversation.start();
   await waitUntil(() => log.listens.length === 2, "the second listen");
 
-  assert.deepEqual(log.sent, [{ text: "Any AI internships?", typed: false }]);
+  assert.deepEqual(log.sent, [{ text: "Any AI internships?", typed: false, uncertain: false }]);
   assert.deepEqual(log.spoken, [{ text: "Reply to Any AI internships?", language: "en" }]);
   assert.deepEqual(log.phases, ["starting", "listening", "hearing", "thinking", "speaking", "listening"]);
   conversation.end();
@@ -224,7 +224,7 @@ test("a Yes/No button pressed in voice mode is sent as typed, through the same l
   await waitUntil(phaseIs(conversation, "listening"), "listening");
   assert.equal(conversation.sendText("Yes"), true);
   await waitUntil(() => log.sent.length === 1 && log.listens.length === 2, "the button message to be answered");
-  assert.deepEqual(log.sent, [{ text: "Yes", typed: true }]);
+  assert.deepEqual(log.sent, [{ text: "Yes", typed: true, uncertain: false }]);
   assert.equal(log.spoken[0].text, "Reply to Yes");
   conversation.end();
 });
@@ -356,4 +356,46 @@ test("heardWarning words: none, low confidence, time limit, both", () => {
   assert.match(both, /clearly/);
   assert.match(both, /45 seconds/);
   assert.doesNotMatch(both, /edit/i, "the spoken message was already sent: nothing to edit");
+});
+
+// ---------- unsure transcripts: the agent is told, so it checks instead of guessing ----------
+
+test("a low-confidence or cut-off transcript is sent marked as uncertain", async () => {
+  const { conversation, log } = setup({
+    heard: [
+      { text: "computer fishing internships", confidence: "low" },
+      { text: "and my email is", confidence: "high", cutOffAfter: 60 },
+      "Thanks",
+    ],
+  });
+  conversation.start();
+  await waitUntil(() => log.sent.length === 3, "three turns");
+  assert.deepEqual(log.sent.map((s) => s.uncertain), [true, true, false]);
+  conversation.end();
+});
+
+test("after the student's voice interrupts Mira, the next turn is marked uncertain and listening starts at once", async () => {
+  const monitor = { armed: null, arm(onVoice) { this.armed = onVoice; }, disarm() { this.armed = null; }, stop() {} };
+  const { conversation, log } = setup({ heard: ["Hi", "meant computer vision", "ok"], speakHolds: true, monitor });
+  conversation.start();
+  await waitUntil(phaseIs(conversation, "speaking"), "speaking");
+  monitor.armed(); // the student talked over Mira: her first words came before listening started
+  await waitUntil(() => log.sent.length === 2, "the turn after the interruption");
+  assert.deepEqual(log.sent.map((s) => s.uncertain), [false, true]);
+  // A tap is not a voice interruption: the student starts talking afterwards, nothing is lost.
+  await waitUntil(phaseIs(conversation, "speaking"), "speaking again");
+  conversation.interrupt();
+  await waitUntil(() => log.sent.length === 3, "the turn after a tap");
+  assert.equal(log.sent[2].uncertain, false);
+  conversation.end();
+});
+
+test("a typed Yes/No button answer is never marked uncertain", async () => {
+  const { conversation, log } = setup({ heard: [{ text: "hmm", confidence: "low" }] });
+  conversation.start();
+  await waitUntil(() => log.sent.length === 1, "the spoken turn");
+  conversation.sendText("No");
+  await waitUntil(() => log.sent.length === 2, "the button answer");
+  assert.deepEqual(log.sent[1], { text: "No", typed: true, uncertain: false });
+  conversation.end();
 });

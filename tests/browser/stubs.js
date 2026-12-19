@@ -69,6 +69,9 @@
   };
 
   // ---------- speech recognition (scripted by the test) ----------
+  // Each queued step is one listening session: "words", { error }, { text, confidence }, or
+  // { parts: [{ text, after }], confidence }: phrases said with pauses (after = ms of silence before
+  // each phrase), reported like Chrome does (interim words, then a final result per phrase).
   window.__utterances = [];
   window.__recStarts = [];
   class FakeRecognition {
@@ -77,19 +80,37 @@
       window.__recStarts.push({ lang: this.lang, at: Date.now() });
       this._ended = false;
       const step = window.__utterances.shift();
+      if (step && step.parts) {
+        const results = [];
+        const emit = (index, text, isFinal) => {
+          if (this._ended) return;
+          const res = [{ transcript: text, confidence: step.confidence ?? 0.92 }];
+          res.isFinal = isFinal;
+          results[index] = res;
+          this.onresult && this.onresult({ resultIndex: index, results: results.slice() });
+        };
+        let at = 0;
+        step.parts.forEach((part, index) => {
+          at += part.after ?? 200;
+          setTimeout(() => emit(index, part.text.split(" ").slice(0, 2).join(" "), false), at);
+          at += 150;
+          setTimeout(() => emit(index, part.text, true), at);
+        });
+        return;
+      }
       setTimeout(() => {
         if (this._ended) return;
         if (step === undefined || step === null) { this._error("no-speech"); this._end(); return; }
         if (typeof step === "object" && step.error) { this._error(step.error); this._end(); return; }
         const text = typeof step === "string" ? step : step.text;
         this._result(text.split(" ").slice(0, 2).join(" "), false);
-        setTimeout(() => { if (!this._ended) this._result(text, true); }, 150);
+        setTimeout(() => { if (!this._ended) this._result(text, true, step && step.confidence); }, 150);
       }, (step && step.delay) || 200);
     }
     stop() { setTimeout(() => this._end(), 30); }
     abort() { this._error("aborted"); setTimeout(() => this._end(), 10); }
-    _result(text, isFinal) {
-      const res = [{ transcript: text, confidence: 0.92 }];
+    _result(text, isFinal, confidence) {
+      const res = [{ transcript: text, confidence: confidence ?? 0.92 }];
       res.isFinal = isFinal;
       this.onresult && this.onresult({ resultIndex: 0, results: [res] });
     }

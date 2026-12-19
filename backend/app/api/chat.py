@@ -42,7 +42,8 @@ def chat(
 ) -> ChatResponse:
     """One conversation turn. Provider failures become a 503 with a student-safe message."""
     with sessions.turn(request.session_id) as session:
-        result = agent.run_turn(session, request.message, input_mode=request.input_mode)
+        result = agent.run_turn(session, request.message, input_mode=request.input_mode,
+                                speech_uncertain=request.speech_uncertain)
     return build_response(request, agent, result)
 
 
@@ -86,6 +87,7 @@ async def chat_stream(
                 input_mode=request.input_mode,
                 on_tool=lambda name: emit({"type": "tool", "tool": name}),
                 on_wait=lambda seconds: emit({"type": "wait", "seconds": max(1, round(seconds))}),
+                speech_uncertain=request.speech_uncertain,
             )
             final = {"type": "result", "data": build_response(request, agent, result).model_dump(mode="json")}
         except AppError as exc:

@@ -25,11 +25,16 @@ Design choices:
 - Ticket safety (Stage 5): a pending ticket draft is restored if the turn fails, and a reply that
   mentions a ticket ID which no tool returned and the student never typed is replaced, because
   an LLM's success message is not proof that anything happened.
+- Tickets in conversation: details collected so far live on the server (session.ticket_draft), and
+  each turn's prompt says which are saved and whether the student is still on the ticket or has
+  moved on (ticket_note). So nothing is asked twice, even after the history is trimmed, and a
+  paused ticket is not brought up again unless the student returns to it.
 - The reverse also holds (Stage 9): if a ticket was really created and the LLM then fails before
   writing its reply, the turn is not reported as an error. The student gets a reply built from
   the database result, so a real action is never hidden behind "the assistant is unavailable".
 """
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -42,6 +47,7 @@ from app.services.language import Language, LanguageDecision, LanguageReason, an
 from app.services.llm.base import ChatMessage, LLMProvider, wait_listener
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
+from app.services.ticket_fields import FIELD_LABELS
 from app.tools.registry import ToolContext, ToolRegistry
 from app.tools.ticket_tools import CONFIRM_QUESTION, ticket_summary
 
@@ -55,6 +61,15 @@ _TICKET_ID_LIKE = re.compile(r"\b[Cc]{2}[-\s]?[A-Z0-9]{6}\b")
 # Hyphen look-alikes inside an ID (gpt-oss writes "CC\u20117K4M2Q" with a non-breaking hyphen). They are
 # turned into a plain "-" so the ID check, the spoken copy and copy-paste all see a normal ID.
 _ID_WITH_ODD_HYPHEN = re.compile(r"\b([Cc]{2})[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]([A-Z0-9]{6})\b")
+# gpt-oss sometimes writes several replies in one answer, and Groq joins them with no space:
+# "Got it. What's your email address?Please share your email address." In a live run the glued
+# reply stayed in the history and the next answer was seven questions in a row. A sentence end
+# followed directly by a capital letter (or by Devanagari after ? ! ।) marks a join; normal text has
+# a space there. "B.Tech", "Ph.D." and "Priya.Sharma@gmail.com" are not joins.
+_GLUED_REPLY = re.compile(
+    r"(?:[?!।]|(?<=[A-Za-z]{2})\.|(?<=[0-9)\"'’])\.)"
+    r"(?=(?:[A-Z][a-z’'\s]|[\u0900-\u097F])[^\s@/]*(?:\s|$))"
+)
 # Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
@@ -140,20 +155,23 @@ class Agent:
         input_mode: str = "text",
         on_tool: Callable[[str], None] | None = None,
         on_wait: Callable[[float], None] | None = None,
+        speech_uncertain: bool = False,
     ) -> AgentResult:
         """One conversation turn. `on_tool(name)` is called just before each tool runs, so the page
         can show what is really happening ("Searching placement records…"); `on_wait(seconds)` when
-        the AI service asks us to wait before retrying (its per-minute limit)."""
+        the AI service asks us to wait before retrying (its per-minute limit). `speech_uncertain`:
+        the page's speech recognizer was unsure, or the start or end of what was said may be missing."""
         turn = session.turns + 1
         session.expire_pending(turn)
         pending_before = session.pending_ticket
+        draft_before = session.ticket_draft
         state = _TurnState(
             decision=analyze_language(user_text, previous=session.language),
             new_messages=[ChatMessage(role="user", content=user_text)],
         )
         listening = wait_listener.set(on_wait)
         try:
-            return self._run_turn(session, user_text, turn, input_mode, on_tool, state)
+            return self._run_turn(session, user_text, turn, input_mode, on_tool, state, speech_uncertain)
         except Exception as exc:
             created = next(
                 (e for e in state.events
@@ -169,6 +187,7 @@ class Agent:
             # The turn failed (e.g. the LLM became unavailable), so the student never saw its reply.
             # Restore the draft as it was, so a confirmation question they never saw can't be answered.
             session.pending_ticket = pending_before
+            session.ticket_draft = draft_before
             raise
         finally:
             wait_listener.reset(listening)
@@ -195,6 +214,7 @@ class Agent:
         input_mode: str,
         on_tool: Callable[[str], None] | None,
         state: _TurnState,
+        speech_uncertain: bool = False,
     ) -> AgentResult:
         language = state.language
         system = ChatMessage(
@@ -207,6 +227,8 @@ class Agent:
                 input_mode=input_mode,
                 language_reason=state.decision.reason,
                 previous_language=session.language,
+                speech_uncertain=speech_uncertain,
+                ticket_note=ticket_note(session, turn),
             ),
         )
         new_messages = state.new_messages
@@ -240,7 +262,7 @@ class Agent:
                         state.history_content[len(new_messages) - 1] = later
                 continue
 
-            reply = _plain_id_hyphens((response.content or "").strip())
+            reply = _first_reply(_plain_id_hyphens((response.content or "").strip()))
             break
 
         if not reply:
@@ -265,12 +287,67 @@ class Agent:
                            language_reason=state.decision.reason)
 
 
+def ticket_note(session: ConversationSession, turn: int) -> str | None:
+    """Where an unfinished ticket stands, for this turn's system prompt (None without one).
+
+    The details live on the server, not only in the chat history (which is trimmed), so the model
+    never asks again for something the student already gave. The wording separates "the student is
+    answering ticket questions" from "the student moved on": in the second case the ticket waits,
+    and the model is told not to bring it up again unless the student does.
+    """
+    pending, draft = session.pending_ticket, session.ticket_draft
+    if draft is None:
+        return None
+    saved = draft.saved()
+    have = ", ".join(
+        f"{FIELD_LABELS[name]} {json.dumps(value, ensure_ascii=False)}" if name != "description" else "description"
+        for name, value in saved.items()
+    ) or "nothing yet"
+    missing = ", ".join(FIELD_LABELS[name] for name in draft.missing())
+    details = f"Saved: {have}." + (f" Still needed: {missing}." if missing else "")
+    if pending is not None and pending.prepared_turn == turn - 1:
+        return (f"Ticket: you just showed the summary and asked to confirm. {details} Only a clear yes creates "
+                "it; a correction updates it; another topic leaves it for later.")
+    if draft.updated_turn == turn - 1:
+        name = saved.get("student_name", "")
+        name_part = (f" The name is one word so far: if the student now gives another part of it, save the "
+                     f"whole name (\"{name}\" plus that part).") if name and " " not in name else ""
+        return (f"Ticket in progress. {details}{name_part} If the student is answering, save it with "
+                "prepare_support_ticket, then ask for the next missing detail only. If they ask something "
+                "else, pause or stop, follow them: the details stay saved for later.")
+    return (f"A ticket is on hold. {details} Don't mention it unless the student brings it up; then carry on "
+            "from these details without asking for them again.")
+
+
 def _canonical_id(raw: str) -> str:
     return "CC-" + re.sub(r"[^A-Z0-9]", "", raw.upper())[2:]
 
 
 def _plain_id_hyphens(text: str) -> str:
     return _ID_WITH_ODD_HYPHEN.sub(r"\1-\2", text)
+
+
+def _first_reply(text: str) -> str:
+    """Undo glued replies (see _GLUED_REPLY): keep the text up to its first question.
+
+    A reply asks at most one question, so anything after it is the model running ahead
+    (asking the next detail before the student answered). Pieces before the question stay,
+    with the missing space put back.
+    """
+    pieces, start = [], 0
+    for join in _GLUED_REPLY.finditer(text):
+        pieces.append(text[start:join.end()].strip())
+        start = join.end()
+    if not pieces:
+        return text
+    pieces.append(text[start:].strip())
+    kept: list[str] = []
+    for piece in pieces:
+        kept.append(piece)
+        if "?" in piece:
+            break
+    logger.warning("The model wrote %d replies glued together; kept %d", len(pieces), len(kept))
+    return " ".join(kept)
 
 
 def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:

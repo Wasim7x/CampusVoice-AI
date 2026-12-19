@@ -119,7 +119,7 @@ const TOOL_STATUS = {
   search_placement_records: "Searching placement records…",
   get_company_details: "Looking up company details…",
   search_faqs: "Searching the placement FAQs…",
-  prepare_support_ticket: "Preparing your ticket details…",
+  prepare_support_ticket: "Saving your ticket details…",
   create_support_ticket: "Creating your support ticket…",
   cancel_support_ticket: "Cancelling the ticket draft…",
   get_ticket_status: "Checking your ticket status…",
@@ -356,12 +356,13 @@ function showResult(data) {
  * both have the same history, cards, sources and safety rules. Resolves { data, item, message };
  * rejects (after showing the error in the conversation) when the turn failed.
  */
-async function runTurn(text, inputMode, { onTool, onWait } = {}) {
+async function runTurn(text, inputMode, { onTool, onWait, speechUncertain = false } = {}) {
   stopSpeaking(); // a new question makes the previous answer's audio irrelevant
   addMessage("user", text, inputMode === "voice" ? { via: "voice" } : {});
   setBusy(true);
   try {
     const data = await sendChat(state.sessionId, text, inputMode, {
+      speechUncertain,
       onTool: (tool) => {
         showToolActivity(tool);
         onTool?.(tool);
@@ -676,10 +677,11 @@ function recognitionLanguage() {
 }
 
 /** The conversation loop's send(): the same runTurn() as text chat, marked as spoken. */
-async function sendVoiceTurn(text, { typed = false } = {}) {
+async function sendVoiceTurn(text, { typed = false, uncertain = false } = {}) {
   const clipped = text.length > state.maxChars ? text.slice(0, state.maxChars) : text;
   // A Yes / No button pressed during voice mode was typed, not spoken.
   const { data, item } = await runTurn(clipped, typed ? "text" : "voice", {
+    speechUncertain: !typed && uncertain,
     onTool: (tool) => conversation.setDetail(TOOL_STATUS[tool] || "Working on it…"),
     onWait: (seconds) => conversation.setDetail(waitText(seconds)),
   });
@@ -712,6 +714,7 @@ async function openVoiceMonitor() {
 const conversation = new VoiceConversation({
   listen: (options) => listen({
     engine: voiceEngine(),
+    sessionId: state.sessionId,
     maxSeconds: state.maxRecordingSeconds,
     ...CONVERSATION_TIMING,
     ...options,
@@ -880,6 +883,7 @@ async function startDictation() {
 
   const session = listen({
     engine,
+    sessionId: state.sessionId,
     language: recognitionLanguage(),
     maxSeconds: state.maxRecordingSeconds,
     onInterim: (text) => {

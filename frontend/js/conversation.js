@@ -22,6 +22,11 @@
 // the student never presses Send. Interruption: while Mira speaks, a tap or (optionally) the
 // student's voice, detected by the microphone monitor, stops her and starts listening.
 // There is no separate voice agent: send() goes through the same chat request as typed text.
+//
+// Unsure transcripts: a turn is sent with `uncertain: true` when the recognizer reported low
+// confidence, the recording hit its time limit, or the student interrupted Mira by voice (their
+// first words were spoken before listening could start). The agent then checks names, emails and
+// other key details with the student instead of answering on a guess.
 
 /** Errors after which listening again would fail the same way: stop and explain instead. */
 export const FATAL_LISTEN_ERRORS = new Set([
@@ -88,6 +93,7 @@ export class VoiceConversation {
     this.wake = null;
     this.pendingText = null;
     this.sendFailures = 0;
+    this.voiceInterrupted = false; // the student's voice stopped Mira: their first words may be missing
   }
 
   snapshot() {
@@ -257,11 +263,13 @@ export class VoiceConversation {
         continue;
       }
       silentRounds = 0;
-      await this.respond(run, heard.text, heard.warning);
+      await this.respond(run, heard.text, heard.warning, false, heard.uncertain);
     }
   }
 
   hear(run) {
+    const afterInterruption = this.voiceInterrupted;
+    this.voiceInterrupted = false;
     const session = this.deps.listen({
       language: this.deps.recognitionLanguage(),
       onInterim: (text) => {
@@ -278,7 +286,11 @@ export class VoiceConversation {
     return session.result.then(
       (result) => (!result || result.confidence === "none" || !result.text
         ? { silent: true }
-        : { text: result.text, warning: heardWarning(result) }),
+        : {
+          text: result.text,
+          warning: heardWarning(result),
+          uncertain: result.confidence === "low" || Boolean(result.cutOffAfter) || afterInterruption,
+        }),
       (err) => (err?.code === "aborted"
         ? { aborted: true }
         : { error: true, fatal: FATAL_LISTEN_ERRORS.has(err?.code), message: err?.message || "Speech recognition failed." }),
@@ -287,14 +299,14 @@ export class VoiceConversation {
     });
   }
 
-  async respond(run, text, warning = null, typed = false) {
+  async respond(run, text, warning = null, typed = false, uncertain = false) {
     this.set({
       phase: "thinking", caption: text, captionRole: "user", detail: "",
       notice: warning ? { kind: "warning", text: warning } : null,
     });
     let reply;
     try {
-      reply = await this.deps.send(text, { typed });
+      reply = await this.deps.send(text, { typed, uncertain: !typed && uncertain });
     } catch (err) {
       if (run !== this.run) return;
       // After repeated failures (AI service down, server offline) the loop pauses instead of
@@ -313,6 +325,7 @@ export class VoiceConversation {
 
   async say(run, { text, language, phase, meta }) {
     if (run !== this.run) return;
+    this.voiceInterrupted = false;
     this.set({ phase });
     const canInterrupt = this.deps.interruptByVoice();
     let armed = false;
@@ -321,7 +334,11 @@ export class VoiceConversation {
     const onStart = () => {
       if (!canInterrupt || armed || !this.monitor || run !== this.run) return;
       armed = true;
-      this.monitor.arm(() => { if (run === this.run) this.interrupt(); });
+      this.monitor.arm(() => {
+        if (run !== this.run) return;
+        this.voiceInterrupted = true;
+        this.interrupt();
+      });
     };
     try {
       await this.deps.speak({ text, language, meta, onStart });
@@ -331,7 +348,8 @@ export class VoiceConversation {
     } finally {
       if (armed) this.monitor?.disarm();
     }
-    await delay(AFTER_SPEECH_DELAY_MS);
+    // After a voice interruption the student is already talking: listen at once.
+    if (!this.voiceInterrupted) await delay(AFTER_SPEECH_DELAY_MS);
   }
 
   // ---------- helpers ----------

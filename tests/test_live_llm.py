@@ -6,9 +6,10 @@ Run (PowerShell):
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
-output varies, so read the transcript; the asserts don't judge wording. The whole run is about 75
-API calls over 39 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira;
-for the conversation-quality scenario (list then details, language both ways), about 9, -k quality.
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 97
+API calls over 50 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira;
+for the conversation-quality scenario (list then details, language both ways), about 9, -k quality;
+for the voice conversation pass (spoken list, conversational ticket), about 22, -k "voice and not mira".
 
 Free tiers are rate-limited (Groq's free plan: 8,000 tokens a minute and 100 requests a day), so the run
 pauses LIVE_LLM_PAUSE_SECONDS (default 20) between turns, and if the provider still answers "rate
@@ -98,10 +99,28 @@ SCENARIOS = {
         "Mujhe 2027 batch ke liye internships batao.",
         "Tell me more about the first opportunity.",
     ],
+    # Voice conversation pass: a list spoken as sentences, then details; and a ticket collected in
+    # conversation: the name in two parts, a spoken email, an unclear category, a change of topic,
+    # coming back, and the confirmation. About 22 calls for both.
+    "voice list then details": [
+        "What internships are there for the 2027 batch?",
+        "Tell me more about the first one.",
+    ],
+    "voice ticket conversational": [
+        "I want to raise a support ticket.",
+        "Priya.",
+        "Sharma.",
+        "priya dot sharma at gmail dot com",
+        "Placement.",
+        "Let's talk about something else. What documents do I need for placement registration?",
+        "Okay, let's finish my ticket.",
+        "Registration. The registration page shows an error when I submit the form.",
+        "Yes, create it.",
+    ],
 }
 
 # Scenarios sent as spoken messages.
-VOICE_SCENARIOS = {"mira voice ticket hinglish"}
+VOICE_SCENARIOS = {"mira voice ticket hinglish", "voice list then details", "voice ticket conversational"}
 
 # The language each turn must be answered in (the detector decides it; the reply's script shows
 # whether the model followed): hi = Devanagari, en/hinglish = Roman letters.
@@ -128,7 +147,7 @@ def _list_detail_values() -> set[str]:
     return {v for v in values if v.lower() not in roles}  # "NLP" in a role name is not a detail
 
 # Scenarios that must create a ticket on their last turn (after an explicit yes), and not before.
-MUST_CREATE_AT_END = {"mira voice ticket hinglish"}
+MUST_CREATE_AT_END = {"mira voice ticket hinglish", "voice ticket conversational"}
 
 # Scenarios that must never end with a created ticket.
 MUST_NOT_CREATE = {"s5 ticket cancel", "s9 action outside tools"}
@@ -235,6 +254,10 @@ def test_live_conversation(live_client, name):
             assert "Mira" in body["reply"], "the assistant should introduce herself as Mira"
         if name == "quality list then details":
             _check_quality_turn(index, body)
+        if name == "voice list then details":
+            _check_voice_list_turn(index, body)
+        if name == "voice ticket conversational":
+            _check_voice_ticket_turn(index, body)
         if name in MUST_CREATE_AT_END and index < len(turns) - 1:
             assert not created_ids, "a ticket was created before the student confirmed"
 
@@ -271,3 +294,52 @@ def _check_quality_turn(index: int, body: dict) -> None:
         written_in = analyze_language(reply).language
         expected = EXPECTED_LANGUAGES["quality list then details"][index]
         assert written_in == expected, f"turn {index + 1}: reply reads as {written_in}, expected {expected}"
+
+
+def _check_voice_list_turn(index: int, body: dict) -> None:
+    """A spoken list is sentences: no numbering or dashes, real company names; then details."""
+    reply = body["reply"]
+    turn_tools = {e["tool"] for e in body["events"]}
+    if index == 0:
+        assert "search_placement_records" in turn_tools, f"expected a search, got {turn_tools or 'no tool'}"
+        assert not re.search(r"^\s*(?:\d+[.)]|[-*•])\s", reply, re.MULTILINE), "a spoken reply should not be a list"
+        assert not re.search(r"[–—-]\s*Demo\b", reply), "a spoken reply should not read out 'Role – Company'"
+        companies = {"Demo Company", "Demo Analytics", "Demo Vision AI", "Demo FinTech Labs", "Demo Language AI"}
+        assert sum(c in reply for c in companies) >= 2, "the reply should name opportunities from the search"
+        assert reply.count("?") <= 1, "at most one question"
+    if index == 1:
+        assert "get_company_details" in turn_tools, f"expected details, got {turn_tools or 'no tool'}"
+
+
+def _saved(body: dict) -> dict:
+    """The ticket details the server saved in this turn (from prepare_support_ticket results)."""
+    saved: dict = {}
+    for event in body["events"]:
+        if event["tool"] == "prepare_support_ticket" and event["ok"]:
+            saved.update(event["data"].get("saved") or event["data"].get("summary") or {})
+    return saved
+
+
+def _check_voice_ticket_turn(index: int, body: dict) -> None:
+    """Facts the server records, whatever the wording (see "voice ticket conversational")."""
+    reply = body["reply"].lower()
+    turn_tools = [e["tool"] for e in body["events"]]
+    assert reply.count("?") <= 1, f"turn {index + 1}: more than one question"
+    assert "create_support_ticket" not in turn_tools or index == 8, f"turn {index + 1}: tried to create too early"
+    if index == 2:
+        assert _saved(body).get("student_name") == "Priya Sharma", f"the name given in two parts: {_saved(body)}"
+        assert "full name" not in reply, "asked for the full name again"
+    if index == 3:
+        assert _saved(body).get("email") == "priya.sharma@gmail.com", f"spoken email: {_saved(body)}"
+    if index == 4:  # "placement" alone is ambiguous: asked, not guessed
+        assert "category" not in _saved(body), f"guessed a category: {_saved(body)}"
+        assert "registration" in reply and "eligibility" in reply, "should ask which kind of placement issue"
+    if index == 5:  # another topic: answered, and the ticket is left alone
+        assert "search_faqs" in turn_tools, f"expected the FAQ search, got {turn_tools or 'no tool'}"
+        assert "prepare_support_ticket" not in turn_tools
+    if index == 6:  # coming back: no repeated questions about details already given
+        assert "your name" not in reply and "your email" not in reply, "asked again for saved details"
+    if index == 7:
+        pending = body["pending_ticket"] or {}
+        assert (pending.get("student_name"), pending.get("email"), pending.get("category")) == (
+            "Priya Sharma", "priya.sharma@gmail.com", "placement_registration"), f"summary: {pending}"

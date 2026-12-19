@@ -20,7 +20,8 @@ breaks, that is exactly what we want to know.
 
 - **Talk to Mira:** press **Start talking to Mira** (or **Start conversation**), and allow the
   microphone if the browser asks. Speak, then pause: after a moment Mira answers out loud and then
-  listens again. There is no Send button in a voice conversation.
+  listens again. There is no Send button in a voice conversation. Speak as you normally would: a
+  short pause to think in the middle of a sentence is fine.
   - To **interrupt** her, tap the big circle (or just start talking, if you use headphones).
   - **Mute mic**, **Mute Mira**, **Text chat** and **End** are under the circle.
 - **Type instead:** press **Continue with text chat** (or **Text chat** during a conversation). The
@@ -45,13 +46,14 @@ You can use the example wording or your own words.
 | 2 | Ask a question in Hindi or Hinglish, then ask Mira to switch language | "Mujhe placement ke liye kaunse documents chahiye?" or "प्लेसमेंट रजिस्ट्रेशन के लिए क्या करना होता है?", then "Please answer in English now." |
 | 3 | Ask for a company's eligibility requirement | "What is the CGPA requirement for Demo Vision AI?" |
 | 4 | Ask something it has no verified information about | "What is the minimum CGPA for Google this year?" |
-| 5 | Create a support ticket | "My placement registration page shows an error. Please raise a ticket." Then give the test name and email, and say yes when it asks you to confirm. **Write down the ticket ID** (it starts with CC-). |
-| 6 | Start another ticket, then cancel it before confirming | Ask for a ticket about any other problem, then answer **No** when it asks you to confirm. |
+| 5 | Create a support ticket | "My placement registration page shows an error. Please raise a ticket." Mira asks for your details one at a time: give the test name and email (try saying the email aloud, such as "test dot student at example dot com"), and say yes when it asks you to confirm. **Write down the ticket ID** (it starts with CC-). |
+| 6 | Start another ticket, leave it for another question, come back, then cancel it | Ask for a ticket about any other problem. Half-way through, ask something else ("What documents do I need for placement registration?"), then say "Let's finish my ticket." Mira shouldn't ask again for what you already told her. When she asks you to confirm, answer **No**, then say "Forget the ticket." |
 | 7 | Check an existing ticket | Use **Check a ticket** with your ID from task 5, or ask "What is the status of ticket CC-…?" |
 
 For each task, notice whether it was easy, whether the answer made sense, and whether anything
 surprised you. In task 4, a good assistant admits what it doesn't know instead of guessing. In
-task 5, a ticket must only be created after you say yes.
+tasks 5 and 6, a ticket must only be created after you say yes, and Mira should ask one thing at a
+time.
 
 ## When you finish
 

@@ -16,12 +16,13 @@ same day; its results are marked "Mira" below.
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, edge cases, and the JavaScript unit tests | **516 passed**, 24 skipped (the live-LLM scenarios, which run only on request) |
-| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors), the voice-interruption detector, recognition language and voice choice | **41 passed** (3 files: 22 + 7 + 12) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, edge cases, and the JavaScript unit tests | **558 passed**, 26 skipped (the live-LLM scenarios, which run only on request) |
+| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns), the voice-interruption detector, recognition language, voice choice, end-of-turn timing | **47 passed** (3 files: 25 + 7 + 15) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
 | Browser checks, first version (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **116/116 passed** (10 scenarios, [table below](#mira-browser-checks)) |
-| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)). Conversation quality: 1 five-turn scenario passed, and the persona and voice-ticket scenarios passed again on the new prompt ([details](#live-runs-conversation-quality)) |
+| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **121/121 passed** (11 scenarios, [table below](#mira-browser-checks)) |
+| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)). Conversation quality: 1 five-turn scenario passed, and the persona and voice-ticket scenarios passed again on the new prompt ([details](#live-runs-conversation-quality)). Voice conversation: the spoken list and follow-up passed; the conversational ticket found 3 bugs (fixed) but **did not finish live** before the day's quota ran out ([details](#live-runs-voice-conversation)) |
+| Synthetic audio | 5 English clips (Windows voice) through Groq Whisper | All 5 word for word ([details](#voice-conversation-pass)); no Hindi voice, Chrome's engine untestable under automation |
 | Real microphone and speakers | Recognition accuracy, voice quality, echo and interruption in a real room | **Not run yet**: needs a person |
 | Real-person test | Another student completes the tester tasks and gives feedback | **Pending**: guide and feedback form are ready ([below](#real-person-testing-stage-10)) |
 
@@ -41,9 +42,10 @@ node --test "tests/js/*.test.mjs"
 # Check the knowledge files
 .venv\Scripts\python scripts/validate_data.py
 
-# Optional: live conversations with the real model in .env (about 75 API calls; it paces itself for
-# free-tier limits and takes over 10 minutes). Add -k mira for only the 3 Mira scenarios (~12 calls),
-# or -k quality for the conversation-quality scenario (~9 calls).
+# Optional: live conversations with the real model in .env (about 97 API calls, more than one day's
+# free quota; it paces itself for free-tier limits and takes over 15 minutes). Add -k mira for only
+# the 3 Mira scenarios (~12 calls), -k quality for the conversation-quality scenario (~9 calls), or
+# -k "voice and not mira" for the voice-conversation scenarios (~22 calls).
 # Prints every conversation so a person can read the replies.
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
 
@@ -81,15 +83,16 @@ node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 | `test_stt.py` | 41 | Whisper client, `/api/stt` validation and errors, voice input mode, `language=auto` and the Urdu-script retry |
 | `test_placement_service.py` | 32 | Placement search filters, deadlines, demo-data labels |
 | `test_speech_text.py` | 29 | Turning a reply into speakable text (IDs, dates, links, Hindi punctuation) |
-| `test_ticket_tools.py` | 24 | Prepare / create / cancel / status tools and the confirmation guard |
-| `test_llm_provider.py` | 32 | Request format, tool-call parsing, error mapping, key never logged; retries: waiting as long as Groq asks, exponential backoff, the 40 s call budget, failing at once (with a rough "try again in…") when the wait is too long, announcing each wait, token counts in the log |
+| `test_voice_ticket_flow.py` | 40 | Voice conversation pass: spoken emails, everyday category words, ticket details saved one at a time, a paused ticket keeping its details but never created by a stray "yes", a 10-turn conversational ticket with a topic change and a resume (and what the model is told each turn), replies glued together by the model, voice vs text prompts, unsure transcripts, lists spoken as one sentence, Whisper spelling hints from Mira's last reply |
+| `test_ticket_tools.py` | 24 | Prepare / create / cancel / status tools and the confirmation guard; "no" keeps the details but withdraws the question |
+| `test_llm_provider.py` | 34 | Request format, tool-call parsing, error mapping, key never logged; a broken tool call (`tool_use_failed`) asked for once more; retries: waiting as long as Groq asks, exponential backoff, the 40 s call budget, failing at once (with a rough "try again in…") when the wait is too long, announcing each wait, token counts in the log |
 | `test_knowledge_tools.py` | 21 | Placement and FAQ tools as the LLM sees them |
 | `test_agent.py` | 17 | Agent loop: tool rounds, validation, unknown tools, bounded loop, history |
 | `test_mira.py` | 17 | Mira: language switching over five turns with the right prompt hint, persona, a failed turn not changing the language, mock mode in three languages, tickets confirmed by voice (and unclear spoken answers blocked even when the model tries), voice and text in one conversation |
 | `test_stage5_acceptance.py` | 17 | Stage 5 acceptance list, end to end over several turns |
 | `test_stage9_edge_cases.py` | 18 | Stage 9 bugs and edge cases, plus the ID-hyphen fix from the live runs |
 | `test_chat_api.py` | 13 | `/api/chat`: languages, memory, friendly 503s, 409 for overlapping turns |
-| `test_conversation_quality.py` | 14 | Conversation quality pass: short welcome, no second introduction, style rules, a short list to the model and full records to the page, a follow-up fetching the full record while history keeps only names, ticket IDs still checkable in later turns, request size through a 6-turn conversation, compact tool schemas, the history size budget, a firm switch hint, waits shown by the page |
+| `test_conversation_quality.py` | 14 | Conversation quality pass: short welcome, no second introduction, style rules, a short list to the model and full records to the page, a follow-up fetching the full record while history keeps only names, ticket IDs still checkable in later turns, request size through a 6-turn conversation, compact tool schemas, the history size budget, a firm switch hint, waits shown by the page. The request-size bound went from 16,000 to 16,500 characters in the voice pass (the conversational ticket rules) |
 | `test_stage4_acceptance.py` | 11 | Stage 4 placement questions |
 | `test_faq_service.py` | 10 | FAQ search |
 | `test_chat_stream.py` | 11 | `/api/chat/stream` progress lines, `wait` lines, errors (a rate limit says when to try again), session lock |
@@ -99,15 +102,15 @@ node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 | `test_health.py` | 3 | Health endpoint, no keys exposed, missing-key warning |
 | `test_validate_data_script.py` | 2 | The data validation script |
 | `test_frontend_js.py` | 3 | Runs each `tests/js/*.test.mjs` file with Node (skipped without Node 18+) |
-| `test_live_llm.py` | 24 | Live scenarios (skipped unless `RUN_LIVE_LLM=1`) |
+| `test_live_llm.py` | 26 | Live scenarios (skipped unless `RUN_LIVE_LLM=1`) |
 
 JavaScript unit tests (`tests/js/`):
 
 | File | Tests | Focus |
 |---|---:|---|
-| `conversation.test.mjs` | 22 | The voice loop: turn order, greeting, reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice |
+| `conversation.test.mjs` | 25 | The voice loop: turn order, greeting, reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer) |
 | `mic-monitor.test.mjs` | 7 | The interruption detector: the student's voice over Mira's echo fires once; echo peaks, short noises and noisy rooms don't; disarm |
-| `speech.test.mjs` | 12 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda |
+| `speech.test.mjs` | 15 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda; a longer wait after unfinished words (English, Hinglish, Hindi), the last unfinished words kept, silence measured over the room's noise |
 
 ### Browser checks
 
@@ -162,6 +165,7 @@ needs `npm install --no-save playwright-core` and is not run by `pytest`. Run on
 | `accessibility_polish` | 15/15 | Every visible control has an accessible name (welcome, text, voice, phone); Hindi text tagged `lang="hi"`, including Mira's caption; focus moves to the circle; Esc interrupts; no toggle has both `aria-pressed` and a changing label; no horizontal scrolling at 390 px; Clear chat hidden on welcome |
 | `responsive_screens` | 6/6 | Tablet (820 px) and phone (390 px) layouts for welcome, voice (with the transcript toggle) and text chat, with no horizontal scrolling; screenshots reviewed by eye |
 | `server_wait_is_shown` | 6/6 | A faked slow stream (a `wait` line, a pause, then the answer): text chat and the voice screen both say "Mira will answer in about 20 s", then the answer arrives (and is spoken) with no error |
+| `natural_pauses_and_unsure_words` | 5/5 | Chrome-like recognition results: a breath after "I want to know about" doesn't end the turn and the question is sent whole; a finished sentence still ends after the short pause; a clear transcript is not flagged; a low-confidence one is sent with `speech_uncertain`; no page errors. A mutation (no longer wait) sent "I want to know about" alone and failed 1 check |
 
 ## Mira test matrix
 
@@ -222,6 +226,84 @@ How each item of that brief is tested:
 The tests were checked by breaking each fix on purpose: without the history view, without the
 list view, without the switch hint and without the Devanagari check, the matching tests failed (2,
 2, 1 and 5 failures); the files were then restored.
+
+## Voice conversation pass
+
+A third brief asked for spoken replies that sound like speech, better speech recognition (whole
+sentences, no silent guesses), conversational ticket creation, topic changes in the middle of a
+ticket, and the ten checks in the table below. What was wrong, as found in the code:
+
+| # | Problem (found by) | Fix | Regression test |
+|---|---|---|---|
+| 21 | A spoken list was read line by line. The knowledge rules asked for a numbered list, which the voice hint ("no lists") contradicted, and the spoken copy turned each line into its own sentence (reading the prompts and `speech_text.py`) | Voice turns are told to name a few opportunities in one sentence. If a list still comes, the spoken copy joins short "Role – Company" items into one sentence ("… at …, … at … and …"), in English, Hindi and Hinglish | `test_voice_ticket_flow.py` (list rule, spoken lists), live "voice list then details" |
+| 22 | A breath in the middle of a sentence ended the turn: the browser engine waited 1.5 s after any words, so "I want to know about" was sent alone (reading `stt.js`; reproduced in the browser check) | After words that end like an unfinished sentence ("about", "for the", "aur", "के") the wait is 3 s | `speech.test.mjs`; browser `natural_pauses_and_unsure_words` (a mutation without the longer wait sent "I want to know about" alone) |
+| 23 | The last words could be lost: at the end of a turn the page used the final text *or* the words still being recognised, not both (reading `stt.js`) | Both are joined | `speech.test.mjs` |
+| 24 | A misheard word was answered on a guess. Nothing told the model when the page itself was unsure (reading `conversation.js` and the prompt) | A turn is marked unsure when the recognizer's confidence is low, the recording hit the time limit, or it follows a voice interruption (whose first words can be lost). The model is then told to ask instead of guess. The voice hint also says not to swap in its own guess | `conversation.test.mjs`, browser `natural_pauses_and_unsure_words`, `test_voice_ticket_flow.py` |
+| 25 | Whisper didn't know the names Mira had just said, and its silence threshold was fixed, so a noisy room kept the recording open (reading `stt.py` and `stt.js`) | Company and role names from her last reply go into Whisper's prompt; silence is measured over the room's own noise | `test_voice_ticket_flow.py` (names, the endpoint passing the last reply), `speech.test.mjs` (noise floor) |
+| 26 | A ticket needed all four details in one tool call, and an unanswered draft expired after one turn. Details lived only in the chat history, which is trimmed, so the model asked for them again; the rules said "full name", so it insisted on one (reading `ticket_tools.py` and the rules) | `prepare_support_ticket` saves any details as they come and says what is missing (`ticket_fields.py` checks each one, converts spoken emails and maps everyday category words). The details stay on the server until the ticket is created or cancelled. Each turn's prompt says what is saved and whether the student is on the ticket or has moved on | `test_voice_ticket_flow.py`, `test_ticket_tools.py` |
+| 27 | A paused ticket would have kept coming back, and "stop" and "cancel" were treated alike (reading the rules) | Per-turn note: a ticket the student left is "on hold: don't mention it unless they bring it up". The rules separate another topic or "not now" (kept) from "cancel" or "forget the ticket" (discarded) | `test_voice_ticket_flow.py` (10-turn conversation, checking what the model is told each turn) |
+| 28 | gpt-oss sometimes wrote several replies in one answer, joined with no space ("…email address?Please share your email address."). The glued reply stayed in the history, and the next answer was seven questions in a row (found by the live run) | The server keeps a reply up to its first question (`agent.py`, `_first_reply`). "B.Tech", "Ph.D.", "Co." and dotted emails are not mistaken for joins | `test_voice_ticket_flow.py` (the live text, history, 5 ordinary replies untouched); a mutation without it failed |
+| 29 | The model saved "Priya" and then, given "Sharma." after it had asked for the email, saved nothing (found by the live run) | When the saved name is one word, the per-turn note says to save the whole name if another part comes | `test_voice_ticket_flow.py` |
+| 30 | One request failed with Groq's 400 `tool_use_failed` (a tool call Groq couldn't parse), so the student got "Sorry, I had trouble answering that." The same request worked when sent again (found by the live run) | A broken tool call is asked for once more, at once. Before, it was never retried | `test_llm_provider.py` (one retry, then the usual error) |
+
+How each of the brief's ten checks was tested:
+
+| Check | How it is tested | Result |
+|---|---|---|
+| 1. A list spoken naturally | Automated: the voice hint, the list rule, the spoken copy. Live: "What internships are there for the 2027 batch?" got "There's a Data Analyst internship at Demo Analytics Co., an NLP Engineer internship at Demo Language AI, and a Computer Vision internship at Demo Vision AI – these are sample demo listings, not official notices. Which one would you like to hear more about?" | Pass (twice) |
+| 2. Follow-up details | Live: "Tell me more about the first one" fetched Demo Analytics Co. and gave its batch, CGPA, skills, city and deadline in two spoken sentences, matching the record | Pass |
+| 3. Natural pauses | Unit tests and the browser check with Chrome-like results (a 2 s breath after "about"). Whisper kept a synthetic clip with a pause in it as one sentence | Pass, simulated. **Not tested with a real microphone** |
+| 4. English, Hindi, Hinglish recognition | English: 5 synthetic clips through Groq Whisper, all word for word | English synthetic only. **Hindi and Hinglish audio not tested** (no Hindi voice on this computer); Chrome's engine not tested with audio |
+| 5. Switching languages | Unchanged in this pass; covered by `test_language.py` and browser `languages_and_voices` | Pass, simulated |
+| 6. Names and emails | Unit tests: 6 spoken email forms, a bad email asked again, not guessed. Whisper: "My name is Priya Sharma." and "My email is priya.sharma at gmail.com" (which the server turns into `priya.sharma@gmail.com`) | Pass, synthetic |
+| 7. A conversational ticket | Scripted 10-turn conversation through the API. Live: one question at a time ("Sure, may I have your name, please?"), details saved each turn (run 2) | Scripted pass. **Live run not completed** (see below) |
+| 8. Another topic in the middle | Scripted: the question is answered, the ticket goes on hold and a stray "yes" creates nothing | Scripted pass; not reached live |
+| 9. Coming back to the ticket | Scripted: carries on from the saved details; the summary has all four | Scripted pass; not reached live |
+| 10. Nothing created without a yes | Scripted: an incomplete ticket can't be created; a "no" keeps the details but withdraws the question; a "yes" after a topic change fails. The code guard is unchanged | Pass |
+
+The fixes were checked by breaking each on purpose (files restored afterwards):
+
+| Broken on purpose | Failing tests |
+|---|---|
+| No per-turn ticket note | 1 |
+| A paused ticket's details dropped | 1 |
+| No "unsure" instruction | 1 |
+| Lists not joined for speech | 4 |
+| No names in the Whisper prompt | 1 |
+| No category word mapping | 7 |
+| No spoken-email conversion | 7 |
+| No glued-reply guard | 1 |
+| No longer wait after unfinished words (browser check) | 1 of 5 checks |
+
+**Speech recognition with audio.** There was no microphone test. Five clips were made with the
+Windows English voice (Zira, 16 kHz mono) and sent to Groq Whisper (`whisper-large-v3`, automatic
+language): all five came back word for word. With Mira's last reply as context, "Demo Vision AI"
+came back as "DEMO VISION AI": only the casing changed. Chrome's recognizer was tried under
+automation with a fake microphone and in a visible window: it heard sound but returned no words,
+so it was not tested with audio.
+
+### Live runs (voice conversation)
+
+Run on **19 December 2026** on `openai/gpt-oss-120b`, Groq's free plan, through the real app, 10 s
+between turns. Each run came after a fix to the previous one:
+
+| Run | Scenario | Result |
+|---|---|---|
+| 1 | "voice list then details" | The reply was the sentence quoted in check 1. It failed only on a check of mine that was too strict (any dash), since fixed |
+| 1 | "voice ticket conversational" | One question at a time, but `prepare_support_ticket` was never called, so nothing was saved (the rules didn't yet say when to call it). Fix: call it as soon as a ticket is wanted and in every turn that gives a detail |
+| 2 | "voice list then details" | **Pass** (both turns) |
+| 2 | "voice ticket conversational" | The name was saved, but turn 2 was two glued replies and turn 3 seven (bug 28), and "Sharma" was not added to the name (bug 29). Failed at turn 3 |
+| 3 | "voice ticket conversational" | Turn 1 failed with `tool_use_failed` (bug 30). The same request, sent once more by hand, worked: the model called `prepare_support_ticket` with no details |
+| 4 | "voice ticket conversational" | Turn 1: "Sure, may I have your name, please?" Then the free plan's daily limit ran out (Groq asked for 13-18 minute waits), so the run stopped |
+
+**So the conversational ticket has not passed live end to end.** The fixes for bugs 28-30 are
+covered by scripted tests only. To re-run it when the quota allows (about 18 calls):
+
+```powershell
+$env:RUN_LIVE_LLM = "1"; $env:LIVE_LLM_PAUSE_SECONDS = "10"
+.venv\Scripts\python -m pytest tests/test_live_llm.py -s -k "voice and ticket and conversational"
+Remove-Item Env:RUN_LIVE_LLM, Env:LIVE_LLM_PAUSE_SECONDS
+```
 
 ## Stage 9 test matrix
 
@@ -456,5 +538,11 @@ host's notes. Nothing here will be written from simulated or assumed sessions.
 - **The original "try again in 30-50 seconds" failure was not replayed on the old code.** The
   diagnosis comes from the measured limit (8,000 tokens a minute), the measured request sizes and
   the old 15 s retry cap; the fix was checked live on the new code.
+- **Chrome's speech recognizer with real audio.** It is the default engine, but under automation it
+  returned no words, so the turn timing and unsure flags were checked with simulated results.
+- **Hindi and Hinglish audio.** No Hindi voice was available to make test clips.
+- **The conversational ticket, live, end to end.** It stopped when the day's quota ran out; the
+  last fixes (glued replies, a name in two parts, the broken tool call retry) are covered by
+  scripted tests only. See [Live runs (voice conversation)](#live-runs-voice-conversation).
 - **Switching language by real speech.** The Devanagari-English case and spoken Roman Hindi were
   tested with typed transcripts of what the recognizers produce, not with a microphone.

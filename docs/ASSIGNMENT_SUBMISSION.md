@@ -71,6 +71,12 @@ language menu, and voice-specific error handling. Things that came up:
 - **It is turn-based, not real-time streaming.** It uses the browser's speech recognition and
   speech synthesis in a listen, think, speak loop. Real-time speech-to-speech would need a paid
   streaming API.
+- **A ticket by voice felt like filling in a form.** The tool wanted every detail at once, so
+  details lived only in the chat history and got asked for again. Now each detail is saved as the
+  student gives it. The student can change the topic or say "not now" and come back later without
+  repeating anything. A pause in the middle of a sentence no longer ends the turn. The live runs
+  also found the model sometimes gluing several replies into one, which the server now cuts at the
+  first question.
 
 ## When someone else tested it
 

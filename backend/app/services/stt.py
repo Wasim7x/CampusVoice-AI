@@ -14,6 +14,12 @@ Language handling (Whisper uses ISO-639-1 codes):
   it towards Roman letters. Forcing "en" on Hindi speech tends to produce an English
   *translation*, and forcing "hi" gives Devanagari. Mixed speech is best-effort, never guaranteed.
 
+Context: Whisper's prompt is read as the text that came just before the audio, so names in it are
+spelled the same way in the transcript. The prompt is the domain words above plus the names from
+Mira's latest reply in this conversation (companies and roles she just listed), so "the one at Demo
+Vision AI" comes back with that spelling. Only names, never whole sentences: a sentence in the old
+language would push Whisper towards that language when the student switches.
+
 Quality check (from Whisper's verbose_json output):
 - no_speech_prob: how likely a segment is silence or noise. A high value means "nothing was said".
 - avg_logprob: how sure the model was about its words. A low value means a probable mishearing.
@@ -137,6 +143,45 @@ class STTBadAudioError(STTError):
     user_message = "I couldn't process that recording. Please try again or type your question."
 
 
+# ---------- context ----------
+
+# Runs of capitalised words ("Demo Vision AI", "Data Analyst Intern", "Demo Analytics Co.") and
+# acronyms ("CGPA", "NLP"). A dot ends a name unless it belongs to a company abbreviation.
+_WORD = r"(?:(?:Co|Ltd|Inc|Pvt|Corp)\.|[A-Z][\w/&-]*)"
+_NAME = re.compile(rf"\b{_WORD}(?:\s+{_WORD})*")
+# Capitalised only because they start a sentence: not names.
+_SENTENCE_WORDS = {
+    "a", "also", "an", "and", "but", "can", "do", "does", "for", "hello", "here", "here's", "hi", "i", "i'm",
+    "if", "it", "it's", "its", "my", "no", "ok", "okay", "please", "so", "sure", "thanks", "that", "the",
+    "there", "there's", "this", "what", "when", "which", "would", "yes", "you", "your",
+}
+_NOT_NAMES = {"DEMO", "DEMO DATA"}  # the sample-data label in replies
+MAX_CONTEXT_NAMES = 10
+MAX_CONTEXT_CHARS = 250
+
+
+def context_names(reply: str) -> list[str]:
+    """Names from Mira's reply worth spelling right in the next transcript (in order, no repeats)."""
+    names: list[str] = []
+    for match in _NAME.findall(reply or ""):
+        words = match.split()
+        while words and words[0].lower() in _SENTENCE_WORDS:
+            words.pop(0)  # "Your CGPA" -> "CGPA"
+        name = " ".join(words)
+        if not name or name in _NOT_NAMES or (len(words) == 1 and not name.isupper()):  # one ordinary capitalised word
+            continue
+        if name not in names and sum(len(n) + 2 for n in names) + len(name) <= MAX_CONTEXT_CHARS:
+            names.append(name)
+        if len(names) >= MAX_CONTEXT_NAMES:
+            break
+    return names
+
+
+def whisper_prompt(language: VoiceLanguage, context: str = "") -> str:
+    names = context_names(context)
+    return WHISPER_PROMPTS[language] + (f" {', '.join(names)}." if names else "")
+
+
 # ---------- quality ----------
 
 def _normalize_phrase(text: str) -> str:
@@ -193,7 +238,8 @@ class WhisperSTT:
     def close(self) -> None:
         self._client.close()
 
-    def transcribe(self, audio: bytes, content_type: str, language: VoiceLanguage) -> Transcript:
+    def transcribe(self, audio: bytes, content_type: str, language: VoiceLanguage, context: str = "") -> Transcript:
+        """`context`: Mira's latest reply in this conversation; its names go into Whisper's prompt."""
         extension = AUDIO_TYPES.get(content_type)
         if extension is None:
             raise STTBadAudioError(f"unsupported content type {content_type!r}",
@@ -203,7 +249,7 @@ class WhisperSTT:
                               warning="The recording was too short. Please hold the button a little longer.")
 
         form = {"model": self.model, "response_format": "verbose_json", "temperature": "0",
-                "prompt": WHISPER_PROMPTS[language]}
+                "prompt": whisper_prompt(language, context)}
         if WHISPER_LANGUAGE[language]:
             form["language"] = WHISPER_LANGUAGE[language]
 
@@ -212,7 +258,7 @@ class WhisperSTT:
         data = self._post_with_retry(form, file)
         if language == "auto" and _ARABIC_SCRIPT.search(data.get("text") or ""):
             logger.info("STT auto: Hindi/Urdu speech came back in Arabic script; transcribing again as Hindi")
-            data = self._post_with_retry({**form, "language": "hi", "prompt": WHISPER_PROMPTS["hi"]}, file)
+            data = self._post_with_retry({**form, "language": "hi", "prompt": whisper_prompt("hi", context)}, file)
         text, confidence, warning = assess(data)
         duration = data.get("duration")
         logger.info(
@@ -282,7 +328,7 @@ class DisabledSTT:
     def __init__(self, error: STTError) -> None:
         self._error = error
 
-    def transcribe(self, audio: bytes, content_type: str, language: VoiceLanguage) -> Transcript:
+    def transcribe(self, audio: bytes, content_type: str, language: VoiceLanguage, context: str = "") -> Transcript:
         raise self._error
 
 

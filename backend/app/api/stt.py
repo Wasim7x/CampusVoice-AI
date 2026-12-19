@@ -11,6 +11,7 @@ from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from app.core.errors import AppError
+from app.schemas.chat import SESSION_ID_PATTERN
 from app.schemas.stt import TranscriptResponse
 from app.services.stt import AUDIO_TYPES, MAX_AUDIO_BYTES
 
@@ -28,6 +29,11 @@ async def transcribe(
         Literal["auto", "en", "hi", "hinglish"],
         Query(description="Spoken language, or auto (default) to let Whisper detect it"),
     ] = "auto",
+    session_id: Annotated[
+        str | None,
+        Query(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN,
+              description="The chat session, so names from Mira's last reply can guide the spelling"),
+    ] = None,
 ) -> TranscriptResponse:
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type not in AUDIO_TYPES:
@@ -42,6 +48,7 @@ async def transcribe(
     if not audio:
         raise AppError("The recording was empty. Please try again.", code="empty_audio", status_code=422)
 
+    context = request.app.state.sessions.last_reply(session_id) if session_id else ""
     # The provider call is blocking network I/O: run it in a worker thread, not on the event loop.
-    result = await run_in_threadpool(request.app.state.stt.transcribe, audio, content_type, language)
+    result = await run_in_threadpool(request.app.state.stt.transcribe, audio, content_type, language, context)
     return TranscriptResponse(**vars(result))

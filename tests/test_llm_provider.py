@@ -110,7 +110,7 @@ def test_tool_messages_serialize_in_openai_format():
         (403, {"error": {"type": "permission_denied"}}, LLMAuthError),
         (404, {"error": {"code": "model_not_found"}}, LLMConfigError),
         (400, {"error": {"code": "model_decommissioned"}}, LLMConfigError),
-        (400, {"error": {"code": "tool_use_failed"}}, LLMBadResponseError),
+        (400, {"error": {"code": "invalid_request_error"}}, LLMBadResponseError),
     ],
 )
 def test_permanent_errors_are_not_retried(status, body, error_class):
@@ -121,6 +121,25 @@ def test_permanent_errors_are_not_retried(status, body, error_class):
     error = exc_info.value
     assert error.status_code == 503
     assert KEY not in str(error) and KEY not in error.message and KEY not in error.detail
+
+
+def test_a_broken_tool_call_is_asked_for_once_more_at_once():
+    # Was in the "never retried" list above. A live run (19 Dec 2026) showed it is a slip in one
+    # generated answer: the same request failed once with tool_use_failed, then worked.
+    answers = iter([httpx.Response(400, json={"error": {"code": "tool_use_failed"}}),
+                    httpx.Response(200, json=ok_body())])
+    provider, requests, sleeps = make_provider(lambda r: next(answers))
+    assert provider.complete(MESSAGES).content == "Hello!"
+    assert len(requests) == 2 and sleeps == []
+
+
+def test_a_second_broken_tool_call_fails_with_the_usual_message():
+    provider, requests, sleeps = make_provider(
+        lambda r: httpx.Response(400, json={"error": {"code": "tool_use_failed"}}))
+    with pytest.raises(LLMBadResponseError) as exc_info:
+        provider.complete(MESSAGES)
+    assert len(requests) == 2 and sleeps == []
+    assert exc_info.value.status_code == 503
 
 
 def test_bad_200_responses():

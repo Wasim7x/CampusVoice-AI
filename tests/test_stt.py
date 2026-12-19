@@ -180,7 +180,7 @@ class FakeSTT:
     def __init__(self, result=None, error=None):
         self.result, self.error, self.calls = result, error, []
 
-    def transcribe(self, audio, content_type, language):
+    def transcribe(self, audio, content_type, language, context=""):
         self.calls.append((len(audio), content_type, language))
         if self.error:
             raise self.error

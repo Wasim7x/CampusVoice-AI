@@ -59,8 +59,13 @@ def test_ticket_tools_registered_with_flat_schemas(app):
     schemas = {s["function"]["name"]: s["function"]["parameters"] for s in registry.schemas()}
     prepare_schema = json.dumps(schemas["prepare_support_ticket"])
     assert "$ref" not in prepare_schema and "$defs" not in prepare_schema
-    assert schemas["prepare_support_ticket"]["properties"]["category"]["enum"] == [
-        "placement_registration", "eligibility", "documents", "technical", "other"]
+    # Details arrive one at a time in a conversation, so none is required; the category is the
+    # student's words or an internal name, mapped in code (services/ticket_fields.py).
+    assert not schemas["prepare_support_ticket"].get("required")
+    category = schemas["prepare_support_ticket"]["properties"]["category"]
+    assert category["type"] == "string"
+    for name in ("placement_registration", "eligibility", "documents", "technical", "other"):
+        assert name in category["description"]
     assert schemas["create_support_ticket"]["properties"] == {}  # takes no details: uses the confirmed draft
 
 
@@ -141,12 +146,16 @@ def test_create_in_the_same_turn_as_prepare_is_refused(app, session):
     assert session.pending_ticket is not None  # still waiting for the real answer
 
 
-def test_create_after_no_is_refused_and_discards_draft(app, session):
+def test_create_after_no_is_refused_and_withdraws_the_question(app, session):
     prepare(app, session, turn=1)
     body = run(app, session, "create_support_ticket", turn=2, message="No, cancel it")
     assert body["ok"] is False
     assert "declined" in body["error"]
-    assert session.pending_ticket is None
+    assert session.pending_ticket is None  # nothing is waiting for a yes any more...
+    assert ticket_count(app) == 0
+    # ...but the details stay, so the student can fix one or come back later without repeating them.
+    assert session.ticket_draft.saved()["student_name"] == DETAILS["student_name"]
+    assert run(app, session, "create_support_ticket", turn=3, message="yes")["ok"] is False
     assert ticket_count(app) == 0
 
 

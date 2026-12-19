@@ -206,7 +206,10 @@ sequenceDiagram
   - If the provider asks for a longer wait (for example, the day's request quota is used up), the
     call fails at once with a message that says roughly when to try again ("Please try again in
     about 40 minutes"), instead of holding the student.
-  - Permanent failures (bad key, unknown model) are not retried.
+  - Permanent failures (bad key, unknown model) are not retried. A broken tool call (400
+    `tool_use_failed`: Groq couldn't parse the tool call the model wrote) is asked for once more
+    at once, because it is a slip in one generated answer: in a live run the same request then
+    worked.
   - Every failure becomes a 503 with a student-safe message: `llm_not_configured`,
     `llm_auth_error`, `llm_config_error`, `llm_rate_limited`, `llm_unavailable`,
     `llm_bad_response`.
@@ -226,11 +229,14 @@ sequenceDiagram
    always ends with text.
 4. Clean the reply:
    - hyphen look-alikes in ticket IDs become a plain `-`;
+   - several replies glued into one answer (gpt-oss sometimes writes them, and Groq joins them
+     with no space: "…your email?Please share your email.") are cut after the first question, so
+     the glued text never reaches the history, where the next answer would copy and extend it;
    - an empty reply becomes a fallback sentence;
    - a reply that names a ticket ID which no tool returned and the student never typed is replaced
      with an honest "I couldn't verify the ticket details" message.
 5. Save the turn to history only after it succeeds. If the LLM fails mid-turn, history is
-   unchanged and any earlier ticket draft is restored, with one exception: if a ticket was already
+   unchanged and the ticket details are restored, with one exception: if a ticket was already
    created in this turn, the student gets a short reply built from the database result (with the
    real ticket ID) instead of an error.
 
@@ -296,7 +302,7 @@ stateDiagram-v2
     starting --> listening
     greeting --> listening: finished or interrupted
     listening --> hearing: sound or words
-    hearing --> thinking: pause of about 1.5 s
+    hearing --> thinking: pause of about 1.5 s (3 s mid-sentence)
     thinking --> speaking: reply arrives (same /api/chat/stream)
     speaking --> listening: finished, tap, or the student's voice
     listening --> paused: silent twice, errors twice, AI failed twice, tab hidden
@@ -310,6 +316,18 @@ stateDiagram-v2
 - **Turn-taking.** The recognizer ends a turn after about 1.5 seconds without new words
   (`CONVERSATION_TIMING` in `stt.js`), so there is no Send button. A tap on the circle ends the turn
   at once. Silence for about 9 seconds counts as "nothing heard".
+  - **Mid-sentence pauses.** When the words so far end with one that leaves the sentence open
+    ("I want to know about", "2027 batch ke", "my email is"), the wait is 1.5 s longer
+    (`looksUnfinished()`). Before this, a breath after "about" sent "I want to know about" as a turn
+    of its own, and the rest became a second question.
+  - **The last words are kept.** If the turn ends while the recognizer is still finalising its last
+    words, they are joined on (`joinTranscript()`); before, they could be dropped.
+- **Unsure transcripts.** A turn goes to the server with `speech_uncertain: true` when the
+  recognizer reported low confidence, the recording hit its 60-second limit, or the student
+  interrupted Mira by voice (their first words came before listening restarted). The prompt then
+  tells the model to ask the student to repeat or confirm a name, email or company that could be
+  misheard, instead of answering on a guess. After a voice interruption, listening starts without
+  the usual 150 ms pause.
 - **Interruption.** A tap always stops Mira. Interruption by voice uses `mic-monitor.js`:
   - a Web Audio analyser reads the microphone level every 50 ms; it doesn't record or upload;
   - while nobody speaks, it learns the room's noise level;
@@ -341,6 +359,11 @@ stateDiagram-v2
 - **Buttons in voice mode.** A Yes / No press on a ticket card during a voice conversation goes
   through the same loop as a typed message (`input_mode: "text"`), so the reply is spoken and
   listening continues.
+- **Replies written for listening.** For a spoken message, the prompt asks for 1 to 3
+  conversational sentences with no lists, numbering, dashes or symbols and at most one question.
+  Opportunities are named in one flowing sentence ("There's a … internship at …, a … role at … and
+  …"), and details come only when asked. Text chat keeps its short numbered list. Both come from the
+  same tool results, so the facts are the same.
 
 **It is turn-based, not full duplex.** Mira doesn't listen while she is thinking, and the start of
 a voice interruption can be lost while the recognizer restarts. A streaming speech-to-speech model
@@ -393,9 +416,9 @@ anything.
 | `search_placement_records` | read-only | filters (all optional) |
 | `get_company_details` | read-only | `company` |
 | `search_faqs` | read-only | `query` |
-| `prepare_support_ticket` | saves a draft in the session | `student_name`, `email`, `category`, `description` |
+| `prepare_support_ticket` | saves details in the session's draft, any number at a time | `student_name`, `email`, `category`, `description` (all optional) |
 | `create_support_ticket` | writes a ticket | none |
-| `cancel_support_ticket` | drops the draft | none |
+| `cancel_support_ticket` | discards the draft and its details | none |
 | `get_ticket_status` | read-only | `ticket_id` |
 
 For every tool call, `execute()`:
@@ -415,7 +438,8 @@ because some providers reject `$ref` and fewer tokens help smaller models.
 
 ## Ticket creation
 
-Creating a ticket needs two tools and a "yes" checked in code:
+Details are collected in conversation, one at a time; creating the ticket needs a "yes" checked in
+code:
 
 ```mermaid
 sequenceDiagram
@@ -424,11 +448,15 @@ sequenceDiagram
     participant T as Ticket tools
     participant DB as SQLite
 
-    S->>L: Registration page shows an error
-    L->>S: Asks for name, email, description
-    S->>L: Gives details
-    L->>T: prepare_support_ticket(details)
-    T->>T: Validate (same rules as the REST API), save draft in session
+    S->>L: I want to raise a ticket
+    L->>S: What's your name?
+    loop until nothing is missing
+        S->>L: One detail ("Priya", "priya dot sharma at gmail dot com", "placement"...)
+        L->>T: prepare_support_ticket(that detail)
+        T->>T: Check it (same rules as the REST API), save it in the session's draft
+        T-->>L: collecting + still_needed (or: ask which category)
+        L->>S: Asks for the next missing detail only
+    end
     T-->>L: awaiting_confirmation + summary
     L->>S: Summary + "Would you like me to create this support ticket?"
     Note over S: Page shows a Yes / No card
@@ -442,16 +470,35 @@ sequenceDiagram
     Note over S: "Ticket created" card built from the tool result
 ```
 
+- **Collecting details** (`services/ticket_fields.py`). Each detail is checked on its own with the
+  ticket API's rules, so a bad email is asked for again without repeating the name. Spoken emails
+  ("priya dot sharma at gmail dot com", "at the rate") become plain addresses; if the recognizer
+  left a gap between words ("priya sharma@gmail.com"), the joined address is saved but flagged for
+  the student to confirm. Everyday category words map to the five categories ("technical issue",
+  "marksheet", "दस्तावेज़"); "placement" alone could be registration or eligibility, so the student
+  is asked, never guessed for.
+- **Two pieces of state per conversation** (`services/session_store.py`):
+  - `ticket_draft`: the details so far. It stays until the ticket is created or cancelled, so the
+    student can change the topic or pause and carry on later without repeating anything.
+  - `pending_ticket`: the complete summary that was just shown, waiting for a yes or no.
+- **Each turn's prompt says where the ticket stands** (`ticket_note()` in `agent.py`): the saved
+  details (the description only as "given") and what is missing, and whether the student is
+  answering ticket questions, has just seen the summary, or moved on. In the last case the model is
+  told not to mention the ticket unless the student comes back to it. The details live on the
+  server, so trimming the chat history never makes Mira ask for them again.
 - **The guard is in code** (`tools/ticket_tools.py`). `create_support_ticket` takes no arguments,
-  so the ticket is created from exactly the draft the student saw. It refuses unless:
-  - a draft exists for this conversation;
-  - the draft was prepared in an **earlier** turn, so it can't be prepared and created in one
-    reply;
+  so the ticket is created from exactly the summary the student saw. It refuses unless:
+  - a complete summary is waiting for an answer in this conversation;
+  - it was shown in an **earlier** turn, so it can't be prepared and created in one reply;
   - `services/confirmation.py` classifies the student's current message as a clear **yes**.
-- **The yes check is a fixed word list** for English, Hindi and Hinglish. Any refusal word means no
-  (the draft is dropped). A yes with anything extra, like "yes but change my email", is unclear
-  (the student is asked again). Long messages are unclear. A draft not answered in the next message
-  expires.
+- **The yes check is a fixed word list** for English, Hindi and Hinglish. Any refusal word means no.
+  A yes with anything extra, like "yes but change my email", is unclear (the student is asked
+  again). Long messages are unclear.
+- **Pause, change topic, cancel.** A summary not answered in the next message stops waiting, and a
+  "no" withdraws it: a later "yes" can't create anything. The details stay in the draft either way;
+  going ahead means showing the summary again (`prepare_support_ticket` with no arguments does
+  that). Only `cancel_support_ticket` ("cancel", "forget the ticket") discards the details. An
+  incomplete ticket can never be created.
 - **The database.**
   - `TicketService` writes through the SQLAlchemy ORM with bound parameters; there is no raw SQL
     except the health probe `SELECT 1`.
@@ -493,11 +540,23 @@ flowchart LR
   - Whisper's `no_speech_prob`, `avg_logprob` and `compression_ratio` are used to flag silence,
     low confidence and repeated text. Known phantom phrases ("Thank you for watching") on silent
     audio count as no speech.
+  - **Context.** The page sends its session id, and the server adds the names from Mira's latest
+    reply (companies and roles she just listed) to Whisper's prompt, which Whisper reads as the
+    preceding text, for spelling. Only names, never whole sentences: a sentence in the old language
+    would push Whisper towards it when the student switches language.
+  - **Silence over room noise.** The page ends a recording when the level stays below a threshold.
+    That threshold was a fixed 0.02 RMS, so a fan or traffic above it kept the recording open until
+    the 60-second limit. It now follows the quietest moments (the gaps between words), at 2 times
+    that level, between 0.02 and 0.05.
+  - The model is `whisper-large-v3` (Groq's most accurate Whisper; `-turbo` is faster), with
+    `temperature` 0 and `verbose_json` for the confidence values.
 - **Dictation sends nothing automatically.** In text chat the transcript goes into the message box
   so the student can fix names, emails and ticket IDs. **In a voice conversation** it is sent when
   the student pauses, because that is what a conversation is. `input_mode: "voice"` then tells the
-  model the text may contain recognition mistakes and that it should confirm unclear details. Emails
-  are always read back before a ticket, and the ticket needs an explicit yes.
+  model the text may contain recognition mistakes: a word that doesn't fit is asked about ("Did you
+  mean computer vision internships?"), not silently replaced, and `speech_uncertain` adds a firmer
+  instruction (see above). Emails are always read back in the summary before a ticket, and the
+  ticket needs an explicit yes.
 - **Failures handled in the page:**
   - microphone blocked or missing;
   - silence (stops after about 8 to 10 seconds);
@@ -515,6 +574,9 @@ flowchart LR
 - **The server prepares a speakable copy.** Each reply includes `speech_text`, made by
   `services/speech_text.py`. The text on screen is unchanged.
   - Markdown, emoji, code and tool names are removed.
+  - A short list is spoken as one sentence: "1. Data Analyst Intern – Demo Analytics Co." and the
+    next items become "Data Analyst Intern at Demo Analytics Co., … and …" ("mein"/"में" in
+    Hinglish and Hindi). Longer items, or items with a second sentence, keep a pause each.
   - Links become "the link shown on screen".
   - `CC-7K4M2Q` is read letter by letter.
   - `2026-12-31` becomes "31 December 2026", or the Hindi equivalent.

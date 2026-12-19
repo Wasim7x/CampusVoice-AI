@@ -15,6 +15,14 @@
 // Language: Web Speech must be told a language before listening and can't detect it from audio, so
 // "auto" follows the conversation (resolveRecognitionLanguage). Whisper on the server can detect the
 // spoken language itself, so "auto" is passed through to it.
+//
+// Keeping the whole sentence:
+//   - the turn ends after a pause, but a longer one when the words so far end mid-sentence
+//     ("I want to know about…", "2027 batch ke…"): a breath there is not the end of a question;
+//   - a turn that ends before the recognizer has finalised its last words keeps them (the
+//     unfinished tail is joined on, never dropped);
+//   - with Whisper, "silence" is measured against the room's own noise level, so a fan or traffic
+//     doesn't keep the recording open until the time limit.
 
 import { transcribeAudio } from "./api.js";
 
@@ -34,7 +42,10 @@ const BROWSER_NO_SPEECH_MS = 10000; // stop if the recognizer has reported nothi
 const SERVER_PAUSE_MS = 2500;
 const SERVER_NO_SPEECH_MS = 8000; // give up if nothing louder than background noise is heard
 export const CONVERSATION_TIMING = { pauseMs: 1500, noSpeechMs: 9000 };
-const LEVEL_THRESHOLD = 0.02; // RMS level that counts as speech rather than silence
+const LEVEL_THRESHOLD = 0.02; // RMS level that counts as speech rather than silence, in a quiet room
+const MAX_LEVEL_THRESHOLD = 0.05; // in a noisy room the threshold follows the noise, but never above this
+const NOISE_FLOOR_RISE = 0.0005; // per 100 ms: how fast the noise estimate may rise between quiet moments
+export const UNFINISHED_EXTRA_MS = 1500; // extra wait when the words so far end mid-sentence
 const MIN_VOICED_FRAMES = 3; // ~0.3 s of sound before an upload is worth it
 const LOW_CONFIDENCE = 0.5; // Web Speech confidence below this (when reported) is treated as "low"
 
@@ -59,6 +70,44 @@ const MESSAGES = {
 };
 
 export const voiceError = (code) => new VoiceError(code, MESSAGES[code] || MESSAGES.failed);
+
+// ---------- turn-taking helpers (pure, unit-tested in tests/js/speech.test.mjs) ----------
+
+// Words after which a spoken sentence is rarely finished, in English, Hinglish and Hindi.
+const UNFINISHED_ENDINGS = new Set([
+  "a", "an", "the", "and", "or", "but", "so", "because", "to", "of", "for", "about", "with", "from", "by",
+  "my", "your", "our", "is", "are", "was", "were", "am", "i", "i'm", "um", "umm", "uh", "uhh", "er", "hmm",
+  "ke", "ki", "ka", "ko", "se", "mein", "aur", "ya", "liye", "matlab", "jo",
+  "के", "की", "का", "को", "से", "में", "और", "या", "लिए", "जो",
+]);
+
+/** True when the words so far stop mid-sentence ("…about", "…ke liye"), so a pause is probably a breath. */
+export function looksUnfinished(text) {
+  const clean = String(text || "").trim();
+  if (!clean || /[.!?।]$/u.test(clean)) return false;
+  const words = clean.toLowerCase().split(/\s+/);
+  return UNFINISHED_ENDINGS.has(words[words.length - 1].replace(/[,;:]+$/u, ""));
+}
+
+/** How long a pause ends the student's turn, given what they have said so far. */
+export function turnPauseMs(text, pauseMs) {
+  return looksUnfinished(text) ? pauseMs + UNFINISHED_EXTRA_MS : pauseMs;
+}
+
+/** The transcript so far: finalised words plus the words still being recognised (never dropped). */
+export function joinTranscript(finalText, interim) {
+  return `${finalText || ""} ${interim || ""}`.replace(/\s+/g, " ").trim();
+}
+
+/** Room noise estimate: follows the quietest moments (the gaps between words), rises only slowly. */
+export function nextNoiseFloor(floor, rms) {
+  return floor === null || floor === undefined ? rms : Math.min(rms, floor + NOISE_FLOOR_RISE);
+}
+
+/** The level that counts as speech: 0.02 in a quiet room, up to 0.05 over steady background noise. */
+export function speechThreshold(floor) {
+  return Math.min(MAX_LEVEL_THRESHOLD, Math.max(LEVEL_THRESHOLD, (floor || 0) * 2));
+}
 
 const NO_SPEECH = {
   text: "",
@@ -106,7 +155,8 @@ export function resolveRecognitionLanguage({ override = "auto", conversationLang
 // ---------- public entry point ----------
 
 export function listen({
-  engine, language, maxSeconds = 60, pauseMs, noSpeechMs, onInterim = () => {}, onSpeech = () => {}, onProcessing = () => {},
+  engine, language, maxSeconds = 60, pauseMs, noSpeechMs, sessionId = null,
+  onInterim = () => {}, onSpeech = () => {}, onProcessing = () => {},
 }) {
   if (!window.isSecureContext) return failedSession(voiceError("insecure-context"));
   if (engine === "browser") {
@@ -117,7 +167,7 @@ export function listen({
   }
   if (engine === "server") {
     return serverSession({
-      language, maxSeconds, onSpeech, onProcessing,
+      language, maxSeconds, onSpeech, onProcessing, sessionId,
       pauseMs: pauseMs ?? SERVER_PAUSE_MS, noSpeechMs: noSpeechMs ?? SERVER_NO_SPEECH_MS,
     });
   }
@@ -165,7 +215,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
       clearTimeout(pauseTimer);
       timers.forEach(clearTimeout);
       if (cancelled || error === "aborted") return reject(new VoiceError("aborted", "Cancelled."));
-      const text = (finalText || latestInterim).replace(/\s+/g, " ").trim();
+      const text = joinTranscript(finalText, latestInterim);
       if (error && error !== "no-speech" && !text) return reject(voiceError(error));
       if (!text) return resolve(NO_SPEECH);
       const average = confidences.length ? confidences.reduce((a, b) => a + b, 0) / confidences.length : null;
@@ -195,9 +245,10 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
       latestInterim = interim;
       heardSomething = true;
       onSpeech();
-      onInterim(`${finalText}${interim}`.trim());
+      const soFar = joinTranscript(finalText, interim);
+      onInterim(soFar);
       clearTimeout(pauseTimer);
-      pauseTimer = setTimeout(end, pauseMs);
+      pauseTimer = setTimeout(end, turnPauseMs(soFar, pauseMs));
     };
 
     recognition.onerror = (event) => {
@@ -237,7 +288,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
 
 const RECORDER_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
 
-function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, noSpeechMs }) {
+function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, noSpeechMs, sessionId }) {
   let stopRequested = false;
   let cancelled = false;
   let finish = () => { stopRequested = true; };
@@ -267,6 +318,7 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, 
     const samples = new Float32Array(analyser.fftSize);
     let voicedFrames = 0;
     let lastVoiceAt = 0;
+    let noiseFloor = null;
     let hitTimeLimit = false;
     const startedAt = performance.now();
 
@@ -279,7 +331,8 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, 
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
       const now = performance.now();
-      if (rms > LEVEL_THRESHOLD) { voicedFrames += 1; lastVoiceAt = now; onSpeech(); }
+      noiseFloor = nextNoiseFloor(noiseFloor, rms);
+      if (rms > speechThreshold(noiseFloor)) { voicedFrames += 1; lastVoiceAt = now; onSpeech(); }
       const heardSpeech = voicedFrames >= MIN_VOICED_FRAMES;
       if (now - startedAt > maxSeconds * 1000) hitTimeLimit = true;
       if ((heardSpeech && now - lastVoiceAt > pauseMs)
@@ -297,7 +350,7 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, 
     const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
     onProcessing();
     try {
-      const transcript = await transcribeAudio(blob, language);
+      const transcript = await transcribeAudio(blob, language, sessionId);
       if (!hitTimeLimit) return transcript;
       return {
         ...transcript,

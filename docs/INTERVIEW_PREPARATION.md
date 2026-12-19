@@ -74,18 +74,22 @@ never prepared tickets.
 "Ask before creating" is enforced in code, not only by the prompt (`tools/ticket_tools.py`).
 
 1. Creating a ticket needs two tools.
-   - `prepare_support_ticket` validates the details and saves a draft in the server-side session.
-     It writes nothing to the database.
-   - `create_support_ticket` takes **no arguments**, so it can only create exactly the draft the
+   - `prepare_support_ticket` checks the details and saves them in the server-side session, one
+     or more at a time. Once all four are there, it returns a summary to confirm. It writes nothing
+     to the database.
+   - `create_support_ticket` takes **no arguments**, so it can only create exactly the summary the
      student saw.
 2. `create_support_ticket` refuses unless all three hold:
-   - a draft exists;
-   - the draft was shown in an **earlier** turn;
+   - a complete summary is waiting;
+   - it was shown in an **earlier** turn (the question counts only for the next message);
    - the student's current message is a clear yes.
 3. The yes check (`services/confirmation.py`) is a fixed word list in English, Hindi and Hinglish.
-   - "no", "nahi", "रद्द" and similar mean no, and the draft is dropped.
+   - "no", "nahi", "रद्द" and similar mean no: nothing is created and the question is withdrawn.
+     The details stay, so the student can correct one and confirm again.
    - A yes with anything extra, like "yes but change my email", counts as unclear.
-4. The draft lives on the server, so the browser can't forge it.
+4. The details live on the server, so the browser can't forge them. A ticket left for another
+   topic keeps its details, but a later stray "yes" can't create it: the summary must be shown
+   and confirmed again.
 
 My tests script a model that tries to create a ticket without asking, or ignores a "no". The code
 refuses both.
@@ -299,6 +303,36 @@ a person with a microphone, and it is listed as pending.
   Groq refused 9 calls, the app waited each one out (2-22 s), and no turn failed. A paid plan
   removes the waits without code changes.
 
+## 17. How did you make the voice conversation feel natural?
+
+I looked for causes in the code first, then fixed each one where it starts:
+
+- **Lists read aloud.** The knowledge rules asked for a numbered list, the voice hint said "no
+  lists", and the spoken copy read each line as a sentence. Now voice turns name a few
+  opportunities in one sentence, and if a list still comes, `speech_text.py` joins short "Role –
+  Company" items into "… at …, … at … and …".
+- **Cut off mid-sentence.** The browser engine ended a turn 1.5 s after any words, so a breath
+  after "I want to know about" sent half a question. Now unfinished endings ("about", "for the",
+  "aur", "के") get 3 s, and the words still being recognised are kept. A browser check reproduces
+  the old bug when the fix is removed.
+- **Guessing misheard words.** The page marks a turn as unsure (low confidence, cut off by the time
+  limit, or right after a voice interruption), and the model is told to ask, not guess. With
+  Whisper, names from Mira's last reply go in as spelling hints.
+- **Tickets.** The old tool wanted all four details at once and forgot an unanswered draft after
+  one turn, so details lived only in the trimmed history and got asked again. Now each detail is
+  saved as it comes (`ticket_fields.py` turns "priya dot sharma at gmail dot com" into an address
+  and "placement" into a question: registration or eligibility?). Each turn's prompt says what is
+  saved and whether the student is still on the ticket or has moved on. A ticket the student left
+  isn't brought up again. "Not now" keeps it; "forget the ticket" discards it.
+- **What the live runs added.** gpt-oss sometimes wrote several replies glued together
+  ("…email?Please share your email."); the next turn copied it into seven questions. The server
+  now keeps a reply up to its first question. A one-off 400 `tool_use_failed` is now asked for once
+  more.
+
+**Honest limits:** no real-microphone test; no Hindi audio (no Hindi voice to make clips); Chrome's
+engine returned no words under automation; and the conversational ticket didn't finish live
+before the day's free quota ran out, so the last three fixes rest on scripted tests.
+
 ## Quick facts
 
 | | |
@@ -306,7 +340,7 @@ a person with a microphone, and it is listed as pending.
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 516 automated (`pytest`, scripted fake LLM; includes 41 JavaScript unit tests of the voice loop), 20 + 3 + 1 live scenarios, 13 first-version browser runs, 116 Mira browser checks |
+| Tests | 558 automated (`pytest`, scripted fake LLM; includes 47 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 live scenarios (the conversational ticket did not finish live), 13 first-version browser runs, 121 Mira browser checks, 5 synthetic clips through Whisper |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |

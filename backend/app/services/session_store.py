@@ -27,6 +27,7 @@ from app.core.errors import AppError
 from app.schemas.ticket import TicketCreate
 from app.services.language import Language
 from app.services.llm.base import ChatMessage
+from app.services.ticket_fields import TICKET_FIELDS
 
 SESSION_TTL_SECONDS = 2 * 60 * 60
 MAX_SESSIONS = 500
@@ -34,6 +35,29 @@ MAX_HISTORY_MESSAGES = 24
 # Also a size budget (about 2,000 tokens): every LLM call resends the history, and the provider's
 # free plan limits tokens per minute. Older turns are dropped first; the latest turn is always kept.
 MAX_HISTORY_CHARS = 8000
+
+
+@dataclass(frozen=True)
+class TicketDraft:
+    """Ticket details collected so far, each already checked (services/ticket_fields.py).
+
+    Kept for the whole conversation, until the ticket is created or the student cancels it, so a
+    student can change the topic or pause and later carry on without repeating anything. Holding
+    details is not consent: a ticket still needs the full summary shown and a clear yes in the very
+    next message (PendingTicket). Frozen, so a failed turn can restore the previous draft exactly.
+    """
+
+    student_name: str | None = None
+    email: str | None = None
+    category: str | None = None  # a TicketCategory value
+    description: str | None = None
+    updated_turn: int = 0  # the last turn in which the student gave or changed a detail
+
+    def saved(self) -> dict[str, str]:
+        return {name: value for name in TICKET_FIELDS if (value := getattr(self, name))}
+
+    def missing(self) -> list[str]:
+        return [name for name in TICKET_FIELDS if not getattr(self, name)]
 
 
 @dataclass(frozen=True)
@@ -58,12 +82,16 @@ class ConversationSession:
     # ("ok", "2027"); every message with real evidence is judged on its own (services/language.py).
     language: Language | None = None
     # Server-side only: the browser cannot create or alter a draft, only answer yes or no.
+    # ticket_draft: details collected so far (kept while the student pauses or changes the topic).
+    # pending_ticket: the complete draft whose summary was just shown, awaiting a yes or no.
+    ticket_draft: TicketDraft | None = field(default=None, repr=False)
     pending_ticket: PendingTicket | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def expire_pending(self, current_turn: int) -> None:
-        """A draft can only be confirmed in the turn right after it was shown. Older drafts are
-        dropped, so a later, unrelated "yes" can never create a forgotten ticket."""
+        """A summary can only be confirmed in the turn right after it was shown. An older one stops
+        waiting for an answer, so a later, unrelated "yes" can never create a forgotten ticket.
+        The collected details stay in ticket_draft: to go ahead, the summary is shown again."""
         if self.pending_ticket is not None and self.pending_ticket.prepared_turn < current_turn - 1:
             self.pending_ticket = None
 
@@ -128,6 +156,14 @@ class SessionStore:
     def clear(self, session_id: str) -> None:
         with self._lock:
             self._sessions.pop(session_id, None)
+
+    def last_reply(self, session_id: str) -> str:
+        """Mira's latest reply in a conversation, or "" (read-only: never creates a session).
+        Speech recognition uses it as context, e.g. the company names she just listed."""
+        with self._lock:
+            session = self._sessions.get(session_id)
+            history = list(session.history) if session is not None else []
+        return next((m.content or "" for m in reversed(history) if m.role == "assistant" and m.content), "")
 
     @contextmanager
     def turn(self, session_id: str) -> Iterator[ConversationSession]:

@@ -16,9 +16,20 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   model on 19 December 2026; `openai/gpt-oss-120b` passed 20/20. The 3 Mira scenarios were run
   once, plus one re-run after a fix. Model output varies between runs and wordings, so this is good
   evidence, not a guarantee.
-- **Real speech quality.** Recognition accuracy and voice quality were tested only with simulated
-  speech, a generated WAV file and a silent voice. Judging them needs a person with a microphone
-  and speakers.
+- **The conversational ticket has not passed live end to end.** Its live runs found three bugs
+  (fixed, with scripted tests), and the last run stopped when the day's free quota ran out. The
+  spoken list and the follow-up passed live. See
+  [TESTING.md](TESTING.md#live-runs-voice-conversation).
+- **Real speech quality.** Recognition accuracy and voice quality were not tested with a real
+  microphone. Judging them needs a person with a microphone and speakers. What was tested:
+  - Groq Whisper on five clips made with a Windows English voice (16 kHz): all five came back
+    word for word, including a name, a spoken email and a sentence with a pause in the middle.
+    Clean synthetic speech is far easier than a student in a room, so this shows that the pipeline
+    works, not how accurate it is.
+  - This computer has no Hindi voice, so **Hindi and Hinglish audio were not tested at all**.
+  - **Chrome's own recognizer could not be tested with audio.** It is what the app uses by
+    default. Under browser automation it heard the sound but returned no words, so everything
+    about it was checked with simulated recognition results.
 - **A real voice conversation has not been tried.** The voice loop was tested with fakes (unit
   tests) and with simulated speech and a synthetic microphone signal (browser checks). Turn-end
   timing with real pauses, interruption with real echo on speakers, and Whisper's language
@@ -35,12 +46,19 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 - **Turn-based, not full duplex.** Mira listens, then thinks, then speaks. She does not listen while
   she is thinking, so words said then are lost. This is a loop around the browser's speech
   recognition and speech synthesis, not a streaming speech-to-speech model.
-- **The end of a turn is a pause of about 1.5 seconds.** A student who pauses mid-sentence to think
-  may be cut off. Pressing the circle ends a turn early; there is no way to make a turn longer except
-  to keep talking.
+- **The end of a turn is a pause.** It is about 1.5 seconds, or 3 seconds when the words so far end
+  like an unfinished sentence ("I want to know about", "aur", "के").
+  - The check is a word list (English, Hinglish, Hindi). A student who pauses after a phrase that
+    sounds finished ("Tell me about internships", then "for 2027") is still cut off after 1.5 s.
+    The second part then arrives as the next message.
+  - The longer wait works only with the browser engine, which shows the words as they are heard.
+    With Whisper the page hears only sound, so the pause is always 1.5 s.
+  - Pressing the circle ends a turn early. There is no way to make a turn longer except to keep
+    talking.
 - **Interrupting by voice is approximate.**
   - The first moment of what the student says while interrupting can be lost, because the
-    recognizer starts after Mira stops.
+    recognizer starts after Mira stops. That turn is marked as unsure, so Mira checks a detail
+    that could be wrong instead of acting on it, but she can't hear the lost words.
   - On speakers, the microphone also hears Mira. The detector measures her echo and needs clearly
     louder, sustained sound, but a loud room or loud speakers can still cause a false interruption,
     or make a real one harder.
@@ -76,9 +94,22 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 - **Company names and email addresses** are the most common mistakes. With dictation in text chat
   the transcript is shown for editing before it is sent. **In a voice conversation it is sent as
   soon as the student pauses**, so a misheard word reaches the model. The model is told the text
-  may contain recognition mistakes and to ask when something important is unclear, and ticket
+  may contain recognition mistakes and to ask rather than swap in its own guess, and ticket
   details are always read back before the student confirms, but a student may still need to
   correct a detail or switch to typing for an email address.
+- **Spoken emails are converted, not guessed.** "priya dot sharma at gmail dot com", "at the rate"
+  and similar become an address. If the words were run together oddly, Mira reads the address back
+  and asks. An address that still isn't valid is asked for again. Unusual spoken forms aren't
+  covered.
+- **"Unsure" is a rough signal.** A turn is marked unsure when the recognizer reports low
+  confidence, when the recording hit the time limit, or right after a voice interruption. Chrome
+  often reports no confidence at all, so in practice the last two cases do most of the work. A
+  confident mishearing is not caught.
+- **Names from Mira's last reply help only Whisper.** With `STT_PROVIDER=groq_whisper`, company and
+  role names from her last reply are sent as spelling hints. In the synthetic test this changed
+  only the casing of a name that was already right. Chrome's engine takes no such hints.
+- **Whisper's silence detection** now measures the room's noise and needs speech to be clearly
+  louder. The numbers were tuned with a synthetic signal, not a real microphone in a real room.
 - **The browser engine can't detect the language from audio.** It must be told a language before
   listening. In Auto-detect mode it uses Hindi (`hi-IN`) after a Hindi reply and Indian English
   (`en-IN`) otherwise.
@@ -196,13 +227,31 @@ Other behaviour to know about:
 
 - **If the model fails right after a ticket is created,** the student gets a short fixed reply with
   the real ticket ID instead of the model's full answer.
-- **An unanswered ticket draft expires** after one unrelated message, so a later "yes" does not
-  create it. The student has to ask again.
+- **Ticket details are kept, the question is not.** Details given so far stay saved for the
+  conversation (in server memory, so not across a restart). But the confirmation question counts only
+  for the next message: after another topic, or after a "no", a later "yes" creates nothing, and Mira
+  must show the summary and ask again.
+- **Collecting ticket details depends on the model saving them.** The server keeps what the model
+  passes to `prepare_support_ticket`. If the model answers without saving a detail, the detail is
+  only in the chat history, and it may be asked for again. In an early live run the model didn't
+  save a name given in two parts. The rules and the per-turn note now ask it to save every detail as
+  it comes, and to combine a surname with a first name already saved.
+- **Everyday category words are a word list.** "placement", "documents", "login problem", "kuch
+  aur" and similar map to the five categories; a word that isn't on the list is asked about. Just
+  "placement" is asked about on purpose (registration or eligibility?).
+- **Replies glued together are cut.** The model sometimes writes several replies in one answer (seen
+  live). The server keeps the text up to the first question. A reply that really needed something
+  after its question would lose it, which the rules (one question, at the end) make rare.
 - **Progress shows tool steps only.** The page shows "Searching placement records…" and similar
   while it works, but the answer text arrives all at once (no word-by-word streaming).
 - **The chat shown on the page is stored in the browser tab** (sessionStorage). If the connection
   drops mid-answer, the server may have saved a turn the page never showed.
 - **Long answers are read only up to about 900 characters.** The rest stays on screen.
+- **Only short lists are turned into a spoken sentence.** In voice mode Mira is asked to speak
+  opportunities as a sentence. If she still writes a list, the spoken copy joins short items of
+  one kind ("Data Analyst Intern – Demo Analytics Co." becomes "Data Analyst Intern at Demo
+  Analytics Co.", with "and" before the last).
+  Long or mixed items are read one by one with pauses.
 - **Server logs** contain no messages, emails or keys.
 
 ## Testing

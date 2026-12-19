@@ -65,7 +65,7 @@ const CHAT_TIMEOUT_MS = 120000;
  * such as "Searching placement records…") and `onWait(seconds)` when the server has to wait for
  * the AI service before retrying. Resolves with the same body as POST /api/chat.
  */
-export async function sendChat(sessionId, message, inputMode = "text", { onTool, onWait } = {}) {
+export async function sendChat(sessionId, message, inputMode = "text", { onTool, onWait, speechUncertain = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
   try {
@@ -74,7 +74,11 @@ export async function sendChat(sessionId, message, inputMode = "text", { onTool,
       response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId, message, input_mode: inputMode }),
+        // speech_uncertain: the recognizer was unsure, or the start or end of what was said may be
+        // missing; the agent then checks important details instead of answering on a guess.
+        body: JSON.stringify({
+          session_id: sessionId, message, input_mode: inputMode, ...(speechUncertain ? { speech_uncertain: true } : {}),
+        }),
         signal: controller.signal,
       });
     } catch (err) {
@@ -145,8 +149,10 @@ export function getTicketStatus(ticketId) {
 }
 
 // Upload a recording for server-side transcription (only used when STT_PROVIDER=groq_whisper).
-export function transcribeAudio(blob, language) {
-  return request(`/api/stt?language=${encodeURIComponent(language)}`, {
+// The session id lets the server give Whisper the names from Mira's last reply, for their spelling.
+export function transcribeAudio(blob, language, sessionId = null) {
+  const session = sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : "";
+  return request(`/api/stt?language=${encodeURIComponent(language)}${session}`, {
     method: "POST",
     rawBody: blob,
     timeoutMs: 40000,

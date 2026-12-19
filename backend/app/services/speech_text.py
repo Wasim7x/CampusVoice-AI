@@ -8,7 +8,10 @@ copy; the text shown on screen is never changed.
 - Code blocks, JSON and tool-style identifiers are dropped or softened: never read out.
 - URLs become "the link shown on screen" (the link itself stays visible).
 - Markdown markers, emoji and decorative symbols are removed.
-- Headings and list items end with a pause, so a list doesn't run together.
+- A short list is spoken as one sentence, the way a person would say it: "1. Data Analyst Intern –
+  Demo Analytics Co." and the next items become "Data Analyst Intern at Demo Analytics Co., …
+  and …". The screen keeps the list; the words are the same, only joined for listening.
+- Headings and longer list items end with a pause, so they don't run together.
 - Ticket IDs are spelled out ("C C 7 K 4 M 2 Q") so a student can write them down.
 - ISO dates are read as dates ("31 December 2026", "31 दिसंबर 2026").
 - Very long replies are cut at a sentence boundary, followed by "the rest is on screen".
@@ -67,6 +70,16 @@ _DEMO = re.compile(r"\bDEMO( DATA)?\b")
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _ENDS_WITH_PAUSE = re.compile(r"[.!?।:;,…]$")
 _SENTENCE_END = re.compile(r"[.!?।](?=\s)")
+# "Role – Company" list items: spoken "Role at Company" when the left side names a role.
+_ROLE_AND_COMPANY = re.compile(r"^(?P<role>.+?)\s+[–—-]\s+(?P<company>.+)$")
+_ROLE_WORD = re.compile(
+    r"\b(?:intern|internship|engineer|developer|analyst|scientist|designer|manager|trainee|associate|"
+    r"consultant|executive|specialist|architect|researcher|programmer|officer|fresher|role|sde|apprentice)\b",
+    re.IGNORECASE,
+)
+_ABBREVIATION_END = re.compile(r"\b(?:Co|Ltd|Inc|Pvt|Corp|LLP)\.$")
+MAX_SPOKEN_ITEM_CHARS = 90  # longer items are read one by one, with a pause after each
+AND_WORD: dict[Language, str] = {"en": ", and", "hi": " और", "hinglish": " aur"}
 
 
 def to_speech_text(reply: str, language: Language = "en", max_chars: int = MAX_SPOKEN_CHARS) -> str:
@@ -89,6 +102,7 @@ def to_speech_text(reply: str, language: Language = "en", max_chars: int = MAX_S
     # 3. Markdown structure and decoration.
     text = _TABLE_RULE.sub("", text)
     text = _HEADING.sub("", text)
+    text = _speak_lists(text, language)
     text = _BULLET.sub("", text)
     text = _MASKED_EMAIL.sub(r"\1… @", text)
     text = _EMPHASIS.sub("", text)
@@ -111,6 +125,68 @@ def to_speech_text(reply: str, language: Language = "en", max_chars: int = MAX_S
     if not spoken:
         return ANSWER_ON_SCREEN[language]
     return _shorten(spoken, language, max_chars)
+
+
+def _speak_lists(text: str, language: Language) -> str:
+    """Join each run of two or more short list items into one spoken sentence."""
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not _BULLET.match(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        # One list = consecutive items with the same kind of marker ("-", "*" or numbers), as in
+        # Markdown; a blank line between items doesn't end it.
+        kind = _marker_kind(lines[i])
+        run: list[str] = []
+        j = i
+        while j < len(lines):
+            if _BULLET.match(lines[j]) and _marker_kind(lines[j]) == kind:
+                run.append(_BULLET.sub("", lines[j]).strip())
+            elif not (not lines[j].strip() and j + 1 < len(lines) and _BULLET.match(lines[j + 1])
+                      and _marker_kind(lines[j + 1]) == kind):
+                break
+            j += 1
+        if len(run) >= 2 and all(_short_item(item) for item in run):
+            out.append(_series([_spoken_item(item, language) for item in run], language))
+        else:
+            out.extend(lines[i:j])
+        i = j
+    return "\n".join(out)
+
+
+def _marker_kind(line: str) -> str:
+    marker = line.strip()[:1]
+    return "number" if marker.isdigit() else marker
+
+
+def _short_item(item: str) -> bool:
+    """One short phrase: no second sentence inside it ("Resume. Bring two copies" is not short)."""
+    core = item.rstrip(" .")
+    return len(item) <= MAX_SPOKEN_ITEM_CHARS and not re.search(r"[!?।:;]|\.\s+[A-Z]", core)
+
+
+def _spoken_item(item: str, language: Language) -> str:
+    item = item.rstrip(" ,;")
+    if not _ABBREVIATION_END.search(item):  # keep the dot of "Co." or "Ltd.": it is part of the name
+        item = item.rstrip(" .")
+    match = _ROLE_AND_COMPANY.match(item)
+    if match and _ROLE_WORD.search(match["role"]):
+        role, company = match["role"].strip(), match["company"].strip()
+        if language == "hi":
+            return f"{company} में {role}"
+        if language == "hinglish":
+            return f"{company} mein {role}"
+        return f"{role} at {company}"
+    return item
+
+
+def _series(items: list[str], language: Language) -> str:
+    and_word = AND_WORD[language].lstrip(",") if len(items) == 2 else AND_WORD[language]  # "A and B"
+    joined = ", ".join(items[:-1]) + f"{and_word} {items[-1]}"
+    return joined if joined.endswith(".") else joined + ("।" if language == "hi" else ".")
 
 
 def _replace_url(url: str, language: Language) -> str:

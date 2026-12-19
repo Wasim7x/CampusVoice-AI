@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { CONVERSATION_TIMING, VOICE_LANGUAGES, resolveRecognitionLanguage, voiceError } from "../../frontend/js/stt.js";
+import {
+  CONVERSATION_TIMING, UNFINISHED_EXTRA_MS, VOICE_LANGUAGES, joinTranscript, looksUnfinished, nextNoiseFloor,
+  resolveRecognitionLanguage, speechThreshold, turnPauseMs, voiceError,
+} from "../../frontend/js/stt.js";
 import { pickVoice, speechLanguage, splitIntoChunks } from "../../frontend/js/tts.js";
 
 // ---------- recognition language ----------
@@ -94,4 +97,42 @@ test("long replies are spoken in short pieces, split at sentence ends (including
   const long = `${"word ".repeat(100)}end.`;
   for (const chunk of splitIntoChunks(long, 60)) assert.ok(chunk.length <= 60);
   assert.equal(splitIntoChunks(long, 60).join(" ").replace(/\s+/g, " "), long.trim().replace(/\s+/g, " "), "nothing is lost");
+});
+
+// ---------- keeping the whole sentence ----------
+
+test("a pause after a word that leaves the sentence open waits longer before the turn is sent", () => {
+  for (const text of ["I want to know about", "Mujhe 2027 batch ke", "my email is", "internships for the", "um", "मुझे इंटर्नशिप के"]) {
+    assert.equal(looksUnfinished(text), true, text);
+    assert.equal(turnPauseMs(text, 1500), 1500 + UNFINISHED_EXTRA_MS, text);
+  }
+  for (const text of ["I want to know about computer vision internships", "yes", "the first one", "I can't log in",
+    "haan bana do", "what is the deadline?", "Tell me about it.", ""]) {
+    assert.equal(looksUnfinished(text), false, text);
+    assert.equal(turnPauseMs(text, 1500), 1500, text);
+  }
+});
+
+test("words still being recognised when the turn ends are kept, not dropped", () => {
+  assert.equal(joinTranscript("I want to know about ", "computer vision internships"),
+    "I want to know about computer vision internships");
+  assert.equal(joinTranscript("", "hello"), "hello");
+  assert.equal(joinTranscript("hello there ", ""), "hello there");
+});
+
+test("silence is measured against the room's noise: steady noise doesn't keep the recording open", () => {
+  // Quiet room: the threshold stays at the original 0.02.
+  let floor = null;
+  for (const rms of [0.004, 0.2, 0.003, 0.15, 0.004]) floor = nextNoiseFloor(floor, rms);
+  assert.ok(floor < 0.01);
+  assert.equal(speechThreshold(floor), 0.02);
+  // A fan at ~0.03: the threshold rises above the noise (capped), so a pause is still a pause.
+  floor = null;
+  for (let i = 0; i < 30; i += 1) floor = nextNoiseFloor(floor, i % 3 === 0 ? 0.12 : 0.03);
+  assert.ok(floor >= 0.03 && floor < 0.035, String(floor));
+  assert.ok(speechThreshold(floor) > 0.03 && speechThreshold(floor) <= 0.05);
+  // Starting mid-sentence doesn't fix the estimate at speech level: it falls to the gaps between words.
+  floor = nextNoiseFloor(null, 0.2);
+  floor = nextNoiseFloor(floor, 0.005);
+  assert.equal(floor, 0.005);
 });

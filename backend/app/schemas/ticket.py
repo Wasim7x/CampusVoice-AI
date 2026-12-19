@@ -40,6 +40,31 @@ def _collapse_spaces(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+# The field rules as plain functions, so the agent can check one detail at a time while it collects
+# a ticket in conversation (services/ticket_fields.py) with exactly the rules the API applies.
+
+def clean_name(value: str) -> str:
+    value = _collapse_spaces(value)
+    if not value:
+        raise ValueError("Name cannot be empty.")
+    if not NAME_MIN <= len(value) <= NAME_MAX:
+        raise ValueError(f"Name must be between {NAME_MIN} and {NAME_MAX} characters.")
+    if not any(ch.isalpha() for ch in value):  # isalpha() also accepts Hindi letters
+        raise ValueError("Name must contain letters.")
+    return value
+
+
+def clean_description(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("Description cannot be empty.")
+    if len(value) < DESCRIPTION_MIN:
+        raise ValueError(f"Please describe the issue in a little more detail (at least {DESCRIPTION_MIN} characters).")
+    if len(value) > DESCRIPTION_MAX:
+        raise ValueError(f"Description is too long (maximum {DESCRIPTION_MAX} characters).")
+    return value
+
+
 class TicketCreate(BaseModel):
     """Used by both the REST API and the agent's prepare_support_ticket tool: one set of rules."""
 
@@ -56,14 +81,7 @@ class TicketCreate(BaseModel):
     @field_validator("student_name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        value = _collapse_spaces(value)
-        if not value:
-            raise ValueError("Name cannot be empty.")
-        if not NAME_MIN <= len(value) <= NAME_MAX:
-            raise ValueError(f"Name must be between {NAME_MIN} and {NAME_MAX} characters.")
-        if not any(ch.isalpha() for ch in value):  # isalpha() also accepts Hindi letters
-            raise ValueError("Name must contain letters.")
-        return value
+        return clean_name(value)
 
     @field_validator("email")
     @classmethod
@@ -73,16 +91,7 @@ class TicketCreate(BaseModel):
     @field_validator("description")
     @classmethod
     def validate_description(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Description cannot be empty.")
-        if len(value) < DESCRIPTION_MIN:
-            raise ValueError(
-                f"Please describe the issue in a little more detail (at least {DESCRIPTION_MIN} characters)."
-            )
-        if len(value) > DESCRIPTION_MAX:
-            raise ValueError(f"Description is too long (maximum {DESCRIPTION_MAX} characters).")
-        return value
+        return clean_description(value)
 
 
 class _TicketOut(BaseModel):

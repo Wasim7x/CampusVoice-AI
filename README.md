@@ -7,8 +7,8 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 516 automated pytest tests. Three of them run 41 JavaScript unit tests of the voice loop.
-> - 116 headless browser checks, with simulated speech.
+> - 558 automated pytest tests. Three of them run 47 JavaScript unit tests of the voice loop.
+> - 121 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
 >   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
@@ -90,7 +90,8 @@ honest about what it does and does not know.
 | Safe information | The model must answer from tool results. Every record is labelled verified or **DEMO DATA**. Unknown facts get "no verified information" |
 | Tool calling | 7 registered tools. Arguments are validated with Pydantic, unknown tools are refused, and the loop is limited to 4 rounds |
 | Ticket creation | Stored in SQLite through the SQLAlchemy ORM. IDs look like `CC-7K4M2Q`. Repeats within 10 minutes are caught as duplicates |
-| User confirmation | Enforced in code: a draft, an earlier turn and a clear yes (word lists for English, Hindi and Hinglish) |
+| User confirmation | Enforced in code: a complete summary, shown in an earlier turn, and a clear yes (word lists for English, Hindi and Hinglish) |
+| Conversational tickets | Mira asks for one detail at a time, and the server keeps each one as it is given. The student can change the topic, pause ("not now") or cancel ("forget the ticket"), and come back without repeating anything. Spoken emails ("priya dot sharma at gmail dot com") and everyday words for the category ("placement", "login problem") are understood |
 | Ticket lookup | Through the agent, or directly with the **Check a ticket** form (no AI involved). The name is never shown and the email is masked |
 | Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server, with a voice chosen for the reply's language (Mira prefers a female voice in each). A missing Hindi voice gives a notice, not a crash |
 | Text fallback | Text is always shown first. Typing always works. Without speech support, the voice controls explain why they are off |
@@ -382,8 +383,9 @@ not sent to any college office. To reset them, stop the server and delete that f
 **1. Through the assistant** (needs a real LLM; mock mode does not call tools):
 
 1. Say or type: "I have an issue with my placement registration. Can you raise a ticket?"
-2. Give a name, an email and a short description of the problem. Use demo details such as
-   `Test Student` / `test.student@example.com`.
+2. Mira asks for one detail at a time: your name, your email, what the issue is about, and what
+   went wrong. Use demo details such as `Test Student` / `test.student@example.com`. By voice, try
+   the name in two parts, or say the email aloud ("test dot student at example dot com").
 3. The assistant reads back a summary and asks **"Would you like me to create this support
    ticket?"** A Yes / No card appears.
 4. Click **Yes** (or say "yes" / "haan"). A **Ticket created** card shows the ID, such as
@@ -392,6 +394,9 @@ not sent to any college office. To reset them, stop the server and delete that f
    - Answering **No** creates nothing.
    - "yes but change my email" is not taken as a yes.
    - Saying yes before any summary was shown creates nothing.
+   - Half-way through, say "let's talk about something else" and ask a placement question. Mira
+     answers and doesn't bring the ticket up again. Then say "let's finish my ticket": she carries
+     on from the details already given. "Forget the ticket" discards them.
 6. Look the ticket up with **Check a ticket** in the side panel, or ask "What is the status of
    CC-…?".
 
@@ -452,9 +457,9 @@ and every request is validated first (`backend/app/tools/registry.py`):
 | `search_placement_records` | Filtered placement search (read-only) |
 | `get_company_details` | All records for one company (read-only) |
 | `search_faqs` | General-guidance FAQ search (read-only) |
-| `prepare_support_ticket` | Validates name, email, category and description, and saves a **draft**. Creates nothing |
+| `prepare_support_ticket` | Saves the ticket details given so far (any of name, email, category, description), checking each one, and says what is still missing. When all four are there, it returns the summary to confirm. Creates nothing |
 | `create_support_ticket` | Creates the drafted ticket. Takes no arguments, and only works after a clear yes in a later turn |
-| `cancel_support_ticket` | Discards the draft |
+| `cancel_support_ticket` | Discards the saved details |
 | `get_ticket_status` | Looks up a ticket by ID (no name, masked email) |
 
 The tools behave as follows:
@@ -465,7 +470,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 516 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 558 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```
@@ -495,6 +500,8 @@ The most important ones:
 - **Voice is turn-based, not full duplex.**
   - Mira doesn't listen while she is thinking.
   - The first moment of a voice interruption can be lost.
+  - A turn ends after a pause: 1.5 s, or 3 s when the words so far sound unfinished. A pause after
+    a phrase that sounds finished still ends the turn.
   - On speakers, her own voice can be heard by the microphone. Interruption by voice adapts to
     that, and a tap always works, but headphones work best.
 - **The browser's speech recognition can't detect the language from audio.** In automatic mode it
@@ -545,6 +552,7 @@ stops speaking in text chat.
 1. Press **Start talking to Mira** (or the sound-wave button in text chat). The browser asks for the
    microphone the first time.
 2. Speak. When you pause for about a second and a half, your turn ends: there is no Send button.
+   If your words so far sound unfinished ("I want to know about…"), she waits about 3 seconds.
 3. Mira thinks (the circle spins, with the live step underneath), answers on screen and speaks.
    Then she listens again.
 4. Interrupt her at any time by tapping the circle, or by starting to talk. Interrupting by voice
@@ -555,11 +563,16 @@ stops speaking in text chat.
 
 A spoken message goes through **the same agent, tools and safety rules as a typed one.** The only
 difference is `input_mode: "voice"`, which adds to the system prompt:
-- the text may contain recognition mistakes, so the model should ask the student to repeat or type
-  anything unclear;
-- spoken emails such as "name dot surname at gmail dot com" must be turned into an address and read
-  back;
-- answers should be short and spoken-style, with one question at a time.
+- the text may contain recognition mistakes, so if a word doesn't fit, the model should ask ("Did
+  you mean computer vision internships?") instead of quietly using its own guess;
+- replies are written for listening: one to three short sentences, no lists or symbols, a few
+  opportunities named in one sentence, at most one question;
+- when the page is unsure of the transcript (low confidence, a recording cut off at the time limit,
+  or the first words after a voice interruption), the model is told to check names, emails and
+  companies before acting on them.
+
+Spoken emails such as "name dot surname at gmail dot com" are turned into an address by the
+server when the ticket details are saved.
 
 A ticket is created only after a clear yes, whether spoken or typed, by the same check in code.
 
@@ -576,6 +589,8 @@ What the voice loop handles:
 | Student talks for over 60 seconds | Recording stops, and a note says the end may be missing |
 | No voice for the reply's language (often Hindi) | The reply stays on screen with a note; the conversation continues |
 | Mute mic / Mute Mira | The microphone is really released, not just ignored / replies stay on screen only |
+| The student asks something else in the middle of a ticket | Mira answers; the details stay saved, and she doesn't bring the ticket up again unless the student does |
+| "Not now" / "forget the ticket" | The ticket is kept for later / its details are discarded and nothing is submitted |
 
 The level meter that animates the circle and detects interruption measures loudness only. It does
 not record, and nothing from it is uploaded.
@@ -642,6 +657,13 @@ What it handles:
   you for watching", comes with a warning to check it, repeat it or type.
 - **Long input.** Recordings stop at 60 seconds, with a note. Transcripts are cut to the
   1,000-character message limit, with a note.
+- **Pauses mid-sentence (browser engine).** After unfinished words ("about", "for the", "aur",
+  "के") the turn waits about 3 s instead of 1.5 s. The words still being recognised when the turn
+  ends are kept, not dropped.
+- **Spelling hints (Whisper).** Company and role names from Mira's last reply are sent with the
+  recording, so a follow-up such as "tell me about Demo Vision AI" is spelled the way she said it.
+- **Room noise (Whisper).** Silence is measured against the room's own noise level, so a fan or
+  traffic doesn't keep the recording open.
 - **Recognition or network failure.** A plain message appears, and the microphone is ready to try
   again.
 
@@ -660,12 +682,15 @@ real microphone and speakers. Try these in Chrome or Edge at http://localhost:80
 | Try | Expected |
 |---|---|
 | Open the page for the first time | Mira's welcome is spoken, or **Start conversation** with a note if the browser blocks audio |
-| Start a voice conversation: "Show AI internships for the 2027 batch", then pause | After about 1.5 s of silence Mira answers aloud, then listens again |
+| Start a voice conversation: "Show AI internships for the 2027 batch", then pause | After about 1.5 s of silence Mira answers aloud, in a sentence (not a read-out list), then listens again |
+| Say "I want to know about", pause for two seconds, then "computer vision internships" | One message with the whole sentence, not two |
 | "Achha, ab mujhe eligibility criteria Hindi mein samjhao." | The reply is in Hindi (Devanagari), read by a Hindi voice, or a "No Hindi voice" note |
 | Then ask a question in Hindi | Recognized in Hindi: the recognizer switched to `hi-IN` |
 | "ok thanks" | Still answered in Hindi |
 | Tap the circle while Mira speaks (or start talking, with headphones) | She stops at once and listens |
-| Ask to raise a ticket, give your details, then say "haan, bana do" | Ticket created only after the yes. "Yes but change my email" is not taken as a yes |
+| Ask to raise a ticket, give your details, then say "haan, bana do" | One question at a time; ticket created only after the yes. "Yes but change my email" is not taken as a yes |
+| During a ticket, say your email aloud: "test dot student at example dot com" | Saved as `test.student@example.com` (check it in the summary) |
+| During a ticket, say "leave it, what documents do I need?", then later "let's finish my ticket" | She answers the question, doesn't mention the ticket again, then carries on without asking for saved details again |
 | Stay silent twice | Pauses: "tap the circle when you want to talk" |
 | Press **Text chat** and type a follow-up | Same conversation, same language, same draft ticket |
 | Switch to another tab while Mira listens | It pauses; tap the circle to continue |

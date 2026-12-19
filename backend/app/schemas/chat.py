@@ -14,6 +14,10 @@ class ChatRequest(BaseModel):
     # "voice" when the text came from speech recognition (the student may have corrected it).
     # Same pipeline either way; the agent is only told that recognition mistakes are possible.
     input_mode: Literal["text", "voice"] = "text"
+    # Voice only: the page's speech recognizer was unsure about the words, or the start or end may
+    # be missing (the student interrupted Mira, or the recording hit its time limit). The agent is
+    # then told to check important details with the student instead of answering on a guess.
+    speech_uncertain: bool = False
 
     @field_validator("message")
     @classmethod
