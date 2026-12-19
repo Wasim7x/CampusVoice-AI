@@ -10,6 +10,9 @@ The loop:
 
 Design choices:
 - Voice and text both arrive here as text, so there is exactly one agent logic path.
+- The reply language is decided per message (services/language.py), with the session's previous
+  language as the fallback for messages too short to show one. The decision and its reason go into
+  the system prompt, so the model switches when the student switches.
 - The turn is committed to history only after it succeeds. If the LLM fails mid-turn, history is
   unchanged, so a retry starts cleanly.
 - `events` records every tool call and its real result. The UI renders cards from these events
@@ -31,7 +34,7 @@ from datetime import date
 from string import Template
 from typing import Any
 
-from app.services.language import Language, detect_language
+from app.services.language import Language, LanguageDecision, LanguageReason, analyze_language
 from app.services.llm.base import ChatMessage, LLMProvider
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
@@ -52,18 +55,18 @@ _ID_WITH_ODD_HYPHEN = re.compile(r"\b([Cc]{2})[\u2010-\u2015\u2212\uFE58\uFE63\u
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
           "just now, so please ask again if you need anything else.",
-    "hi": "आपका सपोर्ट टिकट {ticket_id} है (स्थिति: {status})। मैं अभी अपना पूरा जवाब नहीं दे सका, "
+    "hi": "आपका सपोर्ट टिकट {ticket_id} है (स्थिति: {status})। मैं अभी अपना पूरा जवाब नहीं दे सकी, "
           "कुछ और चाहिए तो कृपया दोबारा पूछें।",
     "hinglish": "Aapka support ticket {ticket_id} hai (status: {status}). Main abhi apna poora jawab nahi "
-                "de paya, kuch aur chahiye toh please dobara poochiye.",
+                "de payi, kuch aur chahiye toh please dobara poochiye.",
 }
 UNVERIFIED_TICKET_REPLY = {
     "en": "Sorry, I couldn't verify the ticket details for that answer, so I won't give you a ticket ID "
           "I can't confirm. Please ask me again, or ask me to check a ticket's status with its ID.",
-    "hi": "माफ़ कीजिए, मैं उस जवाब के टिकट विवरण की पुष्टि नहीं कर सका, इसलिए मैं बिना पुष्टि वाला टिकट आईडी "
-          "नहीं दूँगा। कृपया दोबारा पूछें, या अपने टिकट आईडी से उसका स्टेटस जाँचने को कहें।",
-    "hinglish": "Sorry, main us jawab ke ticket details verify nahi kar paya, isliye main bina confirm kiya "
-                "ticket ID nahi dunga. Please dobara poochiye, ya apne ticket ID se status check karne ko kahiye.",
+    "hi": "माफ़ कीजिए, मैं उस जवाब के टिकट विवरण की पुष्टि नहीं कर सकी, इसलिए मैं बिना पुष्टि वाला टिकट आईडी "
+          "नहीं दूँगी। कृपया दोबारा पूछें, या अपने टिकट आईडी से उसका स्टेटस जाँचने को कहें।",
+    "hinglish": "Sorry, main us jawab ke ticket details verify nahi kar payi, isliye main bina confirm kiya "
+                "ticket ID nahi dungi. Please dobara poochiye, ya apne ticket ID se status check karne ko kahiye.",
 }
 
 
@@ -79,9 +82,13 @@ class ToolEventRecord:
 class _TurnState:
     """What a turn has done so far; kept outside _run_turn so a failure can still be reported."""
 
-    language: Language
+    decision: LanguageDecision
     new_messages: list[ChatMessage]
     events: list[ToolEventRecord] = field(default_factory=list)
+
+    @property
+    def language(self) -> Language:
+        return self.decision.language
 
 
 @dataclass
@@ -91,6 +98,9 @@ class AgentResult:
     events: list[ToolEventRecord] = field(default_factory=list)
     # Set when this turn prepared a ticket draft: the details the student is being asked to confirm.
     pending_ticket: dict[str, str] | None = None
+    # Why that language: "request" ("Hindi mein samjhao"), "script", "words", "context" (too short
+    # to tell, so the conversation's language) or "default".
+    language_reason: LanguageReason = "words"
 
 
 class Agent:
@@ -121,7 +131,7 @@ class Agent:
         session.expire_pending(turn)
         pending_before = session.pending_ticket
         state = _TurnState(
-            language=detect_language(user_text),
+            decision=analyze_language(user_text, previous=session.language),
             new_messages=[ChatMessage(role="user", content=user_text)],
         )
         try:
@@ -153,7 +163,9 @@ class Agent:
         # The history keeps the tool result, so the ID stays verifiable in later turns.
         state.new_messages.append(ChatMessage(role="assistant", content=reply))
         session.commit_turn(state.new_messages)
-        return AgentResult(reply=reply, language=state.language, events=state.events, pending_ticket=None)
+        session.language = state.language
+        return AgentResult(reply=reply, language=state.language, events=state.events, pending_ticket=None,
+                           language_reason=state.decision.reason)
 
     def _run_turn(
         self,
@@ -173,6 +185,7 @@ class Agent:
                 language=language,
                 capabilities=self.registry.capability_text(),
                 input_mode=input_mode,
+                language_reason=state.decision.reason,
             ),
         )
         new_messages = state.new_messages
@@ -215,15 +228,17 @@ class Agent:
 
         new_messages.append(ChatMessage(role="assistant", content=reply))
         session.commit_turn(new_messages)
+        session.language = language  # the fallback for the next message if it shows no language
         logger.info(
-            "Turn %d done (language=%s, input=%s, tools=%s)",
-            session.turns, language, input_mode, [e.tool for e in events] or "none",
+            "Turn %d done (language=%s via %s, input=%s, tools=%s)",
+            session.turns, language, state.decision.reason, input_mode, [e.tool for e in events] or "none",
         )
         pending = session.pending_ticket
         pending_summary = None
         if pending is not None and pending.prepared_turn == turn:
             pending_summary = {**ticket_summary(pending.data), "question": CONFIRM_QUESTION}
-        return AgentResult(reply=reply, language=language, events=events, pending_ticket=pending_summary)
+        return AgentResult(reply=reply, language=language, events=events, pending_ticket=pending_summary,
+                           language_reason=state.decision.reason)
 
 
 def _canonical_id(raw: str) -> str:

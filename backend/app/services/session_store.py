@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from app.core.errors import AppError
 from app.schemas.ticket import TicketCreate
+from app.services.language import Language
 from app.services.llm.base import ChatMessage
 
 SESSION_TTL_SECONDS = 2 * 60 * 60
@@ -50,6 +51,9 @@ class ConversationSession:
     last_active: float
     history: list[ChatMessage] = field(default_factory=list)
     turns: int = 0
+    # The language of the last completed turn. Only a fallback for messages that show no language
+    # ("ok", "2027"); every message with real evidence is judged on its own (services/language.py).
+    language: Language | None = None
     # Server-side only: the browser cannot create or alter a draft, only answer yes or no.
     pending_ticket: PendingTicket | None = field(default=None, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)

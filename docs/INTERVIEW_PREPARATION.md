@@ -1,7 +1,8 @@
 # Interview preparation
 
-Short answers to likely questions about CampusConnect. Every answer describes the code as it is.
-File names are given so each point can be shown on screen.
+Short answers to likely questions about CampusConnect and its voice-first assistant, Mira. Every
+answer describes the code as it is. File names are given so each point can be shown on screen.
+Questions 11–15 are about the Mira enhancement.
 
 ## 1. Why did you choose this use case?
 
@@ -20,12 +21,14 @@ chatbot.
   so they can be written down.
 
 Voice has costs, so I didn't make it voice-only:
-- The transcript goes into the message box to check before sending.
-- The answer is always shown as text first.
-- Typing always works.
+- Voice and text chat are one conversation, so the student can switch to typing at any moment,
+  for example to type an email address.
+- In text chat, dictation puts the transcript in the box to check before sending.
+- The answer is always shown as text too.
 
 Spoken and typed messages go through the same agent. The only difference is
-`input_mode: "voice"`, which tells the model the text may contain recognition mistakes.
+`input_mode: "voice"`, which tells the model the text may contain recognition mistakes and that
+answers should be short and spoken-style.
 
 ## 3. How does the agent retrieve placement information?
 
@@ -107,8 +110,11 @@ open the page can raise a ticket. A real deployment needs sign-in and rate limit
 
 ## 7. What happens when speech recognition fails?
 
-- **Nothing is sent automatically.** The transcript lands in the message box, where the student
-  can fix it or type instead.
+- **What is sent depends on the mode.** With dictation in text chat, the transcript lands in the
+  message box, where the student can fix it. In a voice conversation it is sent when the student
+  pauses, like in a real conversation. The model is told it may contain mistakes, and ticket
+  details are always read back before the yes. Two failed rounds in a row pause the conversation
+  instead of looping.
 - **Each failure gets its own plain message:**
   - microphone blocked or missing;
   - silence (stops after about 8–10 seconds; Whisper mode doesn't upload silent audio);
@@ -184,6 +190,91 @@ In roughly the order things would fail:
 | Own speech servers | Browser speech is free and needs no keys; Whisper is optional |
 | Real placement data | I don't have verified data, and the brief says never to invent it, so everything is labelled demo data |
 
+## 11. How does the voice conversation work?
+
+It is a loop in the browser, `frontend/js/conversation.js`: listen, send, speak, listen again.
+
+- It is a small state machine with phases such as listening, hearing, thinking, speaking, paused,
+  muted and error. It has no DOM code: speech recognition, speech synthesis, the microphone monitor
+  and the chat request are passed in as functions. `app.js` wires in the real ones and draws each
+  phase on Mira's circle.
+- A turn ends when the student pauses for about 1.5 seconds, so there's no Send button. A tap on
+  the circle ends it at once.
+- What was heard goes to the **same** `/api/chat/stream` as typed text, with `input_mode: "voice"`.
+  So the agent, tools, memory and ticket confirmation are exactly the same. There is no second
+  "voice agent" to keep in sync.
+- Voice and text share one session id and one chat log element, which is moved between the text
+  view and the voice transcript. That is why switching modes never loses context.
+
+## 12. How does automatic language detection work?
+
+`backend/app/services/language.py` decides the language of **every** message before the model is
+called, in this order:
+
+1. An explicit request wins ("Achha, ab mujhe eligibility criteria Hindi mein samjhao.").
+2. Mostly Devanagari means Hindi.
+3. Otherwise it scores weighted evidence. Hindi points come from grammar words, verb endings,
+   verb-last word order and postpositions; English points from English grammar words. Names,
+   emails and campus terms like CGPA count for neither.
+4. A short or neutral message ("ok", "yes", a ticket ID) keeps the conversation's language.
+
+The previous language is only a fallback for step 4. It never overrides a message that clearly
+shows a new language. The decision and its reason (`language_reason`: request, script, words,
+context, default) go into the prompt and the API response.
+
+I chose a heuristic over a trained model because it is instant, free and explainable, and I can
+test it sentence by sentence (`tests/test_language.py`, 54 tests). The trade-off is that unusual
+mixes can be misread.
+
+The interesting bug: in a live test, "ok thanks" after a switch to Hindi was correctly detected as
+Hindi, but the model replied in English. The prompt's general rule "reply in the language of the
+latest message" beat my per-turn hint. I put the per-turn decision first, and the re-run replied in
+Hindi. The lesson: code can decide, but the prompt must not contradict it.
+
+## 13. How do you handle interruption and echo?
+
+- **A tap on the circle always interrupts.** That works on every device.
+- **Interruption by voice** (`frontend/js/mic-monitor.js`):
+  - a Web Audio analyser reads the microphone level every 50 ms; it doesn't record anything;
+  - it learns the room's noise level while nobody speaks;
+  - when Mira's audio starts, it measures her echo for 0.6 seconds;
+  - after that, only sound well above both, lasting 320 ms, counts as the student.
+
+  The decision is a pure class, `InterruptDetector`, so it is unit-tested with level sequences.
+- **Honest limits.** On loud speakers it can still misfire, and the first moment of the student's
+  words can be lost. So headphones are recommended, it can be turned off in Settings, and it is not
+  used on phones, where a second microphone capture can break speech recognition.
+
+## 14. Is this real-time voice?
+
+No, and I don't claim it is. It is **turn-based**: the browser's speech recognition gives the
+student's words, the agent answers, and the browser's speech synthesis reads the answer.
+
+- **What that costs:** Mira doesn't listen while she is thinking, and an interruption can lose the
+  first moment of speech.
+- **What it buys:** no paid real-time API, no audio streaming servers, everything unit-testable,
+  and one agent for voice and text.
+- **Real full-duplex voice** would need a streaming speech-to-speech model and a WebSocket audio
+  pipeline. The confirmation guard would stay the same, because it is enforced at the tool.
+
+## 15. How do you test voice without a microphone?
+
+Three levels:
+
+1. **JavaScript unit tests** (`tests/js/`, Node's built-in runner, no npm packages; also run by
+   pytest). The voice loop gets fake speech, a fake microphone and a fake chat request, so each rule
+   is a quick test: two silent rounds pause, a tap interrupts, two AI failures pause, a late reply
+   after End is dropped. To check the tests can fail, I put three bugs into the loop on purpose,
+   and each one made its own test fail.
+2. **Browser checks** (`tests/browser/`, optional). The real page in headless Chrome, with speech,
+   the microphone (a generated tone whose loudness the test controls) and permission stubbed:
+   110 checks.
+3. **Live LLM scenarios** for what only the real model can show: following a language switch, and a
+   ticket confirmed by voice.
+
+What none of these prove: recognition accuracy, voice quality and echo in a real room. That needs
+a person with a microphone, and it is listed as pending.
+
 ## Quick facts
 
 | | |
@@ -191,6 +282,8 @@ In roughly the order things would fail:
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 396 automated (`pytest`, scripted fake LLM), 20 live scenarios (gpt-oss-120b 20/20), 13 browser check runs |
+| Tests | 470 automated (`pytest`, scripted fake LLM; includes 48 JavaScript unit tests of the voice loop), 20 + 3 live scenarios, 13 first-version browser runs, 110 Mira browser checks |
+| Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
+| Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |
 | Real-person testing | Pending at the time of writing |

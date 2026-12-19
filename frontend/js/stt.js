@@ -8,12 +8,18 @@
 //   "server":  record with MediaRecorder, then upload to POST /api/stt (Groq Whisper on the server).
 //              Works in any modern browser with a microphone, when the server has STT enabled.
 //
-// The transcript is never sent to the assistant automatically: the page puts it in the message box
-// so the student can check and correct it first. Then it goes through the normal chat pipeline.
+// Two ways the transcript is used, both ending in the same chat pipeline:
+//   - text chat (dictation): the transcript goes into the message box to be checked, then sent;
+//   - voice mode (conversation.js): the turn ends after a short pause and is sent automatically.
+//
+// Language: Web Speech must be told a language before listening and can't detect it from audio, so
+// "auto" follows the conversation (resolveRecognitionLanguage). Whisper on the server can detect the
+// spoken language itself, so "auto" is passed through to it.
 
 import { transcribeAudio } from "./api.js";
 
 export const VOICE_LANGUAGES = {
+  auto: { label: "Auto-detect", bcp47: "en-IN" },
   en: { label: "English", bcp47: "en-IN" },
   hi: { label: "हिन्दी", bcp47: "hi-IN" },
   // Best effort: Hinglish has no recognizer of its own. en-IN keeps Roman letters; mixed speech
@@ -21,10 +27,13 @@ export const VOICE_LANGUAGES = {
   hinglish: { label: "Hinglish", bcp47: "en-IN" },
 };
 
+// Dictation waits longer for a pause (the student is composing a message to check before sending);
+// voice mode uses the shorter CONVERSATION_TIMING so replies feel like a conversation.
 const BROWSER_PAUSE_MS = 3500; // stop after this long without new words, once the student has spoken
 const BROWSER_NO_SPEECH_MS = 10000; // stop if the recognizer has reported nothing at all by then
 const SERVER_PAUSE_MS = 2500;
 const SERVER_NO_SPEECH_MS = 8000; // give up if nothing louder than background noise is heard
+export const CONVERSATION_TIMING = { pauseMs: 1500, noSpeechMs: 9000 };
 const LEVEL_THRESHOLD = 0.02; // RMS level that counts as speech rather than silence
 const MIN_VOICED_FRAMES = 3; // ~0.3 s of sound before an upload is worth it
 const LOW_CONFIDENCE = 0.5; // Web Speech confidence below this (when reported) is treated as "low"
@@ -44,12 +53,12 @@ const MESSAGES = {
   "mic-busy": "The microphone is being used by another app. Close it and try again, or type your question.",
   network: "Speech recognition couldn't reach its service (it needs an internet connection). Please type your question.",
   "insecure-context": "Voice input only works on https:// or http://localhost. Please type your question.",
-  "language-not-supported": "This browser can't recognise the selected language. Try another language, or type your question.",
+  "language-not-supported": "This browser can't recognise speech in that language. Choose another speech language in Settings, or type your question.",
   unsupported: "Voice input isn't supported in this browser. Please use Chrome or Edge, or type your question.",
   failed: "Speech recognition failed. Please try again, or type your question.",
 };
 
-const voiceError = (code) => new VoiceError(code, MESSAGES[code] || MESSAGES.failed);
+export const voiceError = (code) => new VoiceError(code, MESSAGES[code] || MESSAGES.failed);
 
 const NO_SPEECH = {
   text: "",
@@ -59,12 +68,14 @@ const NO_SPEECH = {
 
 // ---------- capability checks ----------
 
-const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
+// Guarded so this module can also be imported by the Node unit tests (no window there).
+const hasWindow = typeof window !== "undefined";
+const SpeechRecognitionImpl = hasWindow ? window.SpeechRecognition || window.webkitSpeechRecognition : undefined;
 
 export function availableEngines() {
   return {
     browser: Boolean(SpeechRecognitionImpl),
-    server: Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder),
+    server: Boolean(hasWindow && navigator.mediaDevices?.getUserMedia && window.MediaRecorder),
   };
 }
 
@@ -76,14 +87,40 @@ export function chooseEngine(sttStatus) {
   return null;
 }
 
+/**
+ * Which language to listen for next.
+ *   override: the optional Settings choice ("auto" or missing = automatic)
+ *   conversationLanguage: the language of Mira's latest reply ("en" | "hi" | "hinglish" | null)
+ * Returns "en" | "hi" | "hinglish" | "auto". Only the server engine (Whisper) can take "auto";
+ * the browser engine follows the conversation: Hindi -> hi-IN, otherwise en-IN, because Hinglish
+ * is Hindi spoken with English words and en-IN writes it in Roman letters, as students type it.
+ */
+export function resolveRecognitionLanguage({ override = "auto", conversationLanguage = null, engine = "browser" } = {}) {
+  if (override && override !== "auto" && VOICE_LANGUAGES[override]) return override;
+  if (engine === "server") return "auto";
+  if (conversationLanguage === "hi") return "hi";
+  if (conversationLanguage === "hinglish") return "hinglish";
+  return "en";
+}
+
 // ---------- public entry point ----------
 
 export function listen({
-  engine, language, maxSeconds = 60, onInterim = () => {}, onSpeech = () => {}, onProcessing = () => {},
+  engine, language, maxSeconds = 60, pauseMs, noSpeechMs, onInterim = () => {}, onSpeech = () => {}, onProcessing = () => {},
 }) {
   if (!window.isSecureContext) return failedSession(voiceError("insecure-context"));
-  if (engine === "browser") return browserSession({ language, maxSeconds, onInterim, onSpeech });
-  if (engine === "server") return serverSession({ language, maxSeconds, onSpeech, onProcessing });
+  if (engine === "browser") {
+    return browserSession({
+      language, maxSeconds, onInterim, onSpeech,
+      pauseMs: pauseMs ?? BROWSER_PAUSE_MS, noSpeechMs: noSpeechMs ?? BROWSER_NO_SPEECH_MS,
+    });
+  }
+  if (engine === "server") {
+    return serverSession({
+      language, maxSeconds, onSpeech, onProcessing,
+      pauseMs: pauseMs ?? SERVER_PAUSE_MS, noSpeechMs: noSpeechMs ?? SERVER_NO_SPEECH_MS,
+    });
+  }
   return failedSession(voiceError("unsupported"));
 }
 
@@ -93,7 +130,7 @@ function failedSession(error) {
 
 // ---------- engine 1: Web Speech API ----------
 
-function browserSession({ language, maxSeconds, onInterim, onSpeech }) {
+function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, noSpeechMs }) {
   const recognition = new SpeechRecognitionImpl();
   recognition.lang = VOICE_LANGUAGES[language]?.bcp47 || "en-IN";
   recognition.continuous = true; // keep listening through short pauses; we stop it ourselves
@@ -118,7 +155,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech }) {
   };
   timers.push(setTimeout(() => { hitTimeLimit = true; end(); }, maxSeconds * 1000));
   // Watchdog: if the recognizer reports nothing at all, don't sit on "Listening…" for a minute.
-  timers.push(setTimeout(() => { if (!heardSomething) { error = error || "no-speech"; end(); } }, BROWSER_NO_SPEECH_MS));
+  timers.push(setTimeout(() => { if (!heardSomething) { error = error || "no-speech"; end(); } }, noSpeechMs));
 
   const result = new Promise((resolve, reject) => {
     let settled = false;
@@ -139,6 +176,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech }) {
         warning: low
           ? "I may not have heard that correctly. Please check the text, edit it, or try again."
           : hitTimeLimit ? `Recording stopped after ${maxSeconds} seconds. Please check the text.` : null,
+        cutOffAfter: hitTimeLimit ? maxSeconds : null, // the student may not have finished
       });
     };
 
@@ -159,7 +197,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech }) {
       onSpeech();
       onInterim(`${finalText}${interim}`.trim());
       clearTimeout(pauseTimer);
-      pauseTimer = setTimeout(end, BROWSER_PAUSE_MS);
+      pauseTimer = setTimeout(end, pauseMs);
     };
 
     recognition.onerror = (event) => {
@@ -199,7 +237,7 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech }) {
 
 const RECORDER_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
 
-function serverSession({ language, maxSeconds, onSpeech, onProcessing }) {
+function serverSession({ language, maxSeconds, onSpeech, onProcessing, pauseMs, noSpeechMs }) {
   let stopRequested = false;
   let cancelled = false;
   let finish = () => { stopRequested = true; };
@@ -229,6 +267,7 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing }) {
     const samples = new Float32Array(analyser.fftSize);
     let voicedFrames = 0;
     let lastVoiceAt = 0;
+    let hitTimeLimit = false;
     const startedAt = performance.now();
 
     const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
@@ -242,9 +281,10 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing }) {
       const now = performance.now();
       if (rms > LEVEL_THRESHOLD) { voicedFrames += 1; lastVoiceAt = now; onSpeech(); }
       const heardSpeech = voicedFrames >= MIN_VOICED_FRAMES;
-      if ((heardSpeech && now - lastVoiceAt > SERVER_PAUSE_MS)
-          || (!heardSpeech && now - startedAt > SERVER_NO_SPEECH_MS)
-          || now - startedAt > maxSeconds * 1000) finish();
+      if (now - startedAt > maxSeconds * 1000) hitTimeLimit = true;
+      if ((heardSpeech && now - lastVoiceAt > pauseMs)
+          || (!heardSpeech && now - startedAt > noSpeechMs)
+          || hitTimeLimit) finish();
     }, 100);
 
     await stopped;
@@ -257,7 +297,13 @@ function serverSession({ language, maxSeconds, onSpeech, onProcessing }) {
     const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
     onProcessing();
     try {
-      return await transcribeAudio(blob, language);
+      const transcript = await transcribeAudio(blob, language);
+      if (!hitTimeLimit) return transcript;
+      return {
+        ...transcript,
+        warning: transcript.warning || `Recording stopped after ${maxSeconds} seconds. Please check the text.`,
+        cutOffAfter: maxSeconds,
+      };
     } catch (err) {
       throw new VoiceError("service", err.message || MESSAGES.failed);
     }

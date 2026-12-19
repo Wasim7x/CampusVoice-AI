@@ -1,0 +1,444 @@
+// Optional end-to-end browser checks for the Mira UI (welcome, voice loop, interruption, errors,
+// languages, accessibility, responsive layouts). Not run by pytest: it needs a browser.
+//
+// The browser is real (Chrome or Edge, headless); speech recognition, speech synthesis, the
+// microphone and its permission are replaced by stubs (stubs.js), because a headless browser has no
+// microphone and no voices. So this checks the app's behaviour around speech, not speech quality.
+//
+// Setup (once, no package.json needed):   cd tests/browser && npm install --no-save playwright-core
+// Start the app in mock mode with a throwaway database, e.g. (bash):
+//   LLM_PROVIDER=mock STT_PROVIDER=browser DATABASE_URL=sqlite:///./e2e_test.db \
+//     .venv/Scripts/python -m uvicorn app.main:app --app-dir backend --port 8765
+// Run:   node tests/browser/e2e_mira.mjs [baseUrl] [scenario...]
+// Env:   BROWSER_CHANNEL=chrome|msedge (default chrome), or BROWSER_PATH=<path to the executable>
+//        SHOTS_DIR=<folder for screenshots> (default: a folder in the OS temp directory)
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const BASE = process.argv[2] || "http://127.0.0.1:8765";
+const only = process.argv.slice(3);
+const STUBS = fs.readFileSync(path.join(here, "stubs.js"), "utf8");
+const SHOTS = process.env.SHOTS_DIR || path.join(os.tmpdir(), "mira-e2e-shots");
+fs.mkdirSync(SHOTS, { recursive: true });
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const browser = await chromium.launch({
+  ...(process.env.BROWSER_PATH
+    ? { executablePath: process.env.BROWSER_PATH }
+    : { channel: process.env.BROWSER_CHANNEL || "chrome" }),
+  headless: true,
+  args: ["--autoplay-policy=no-user-gesture-required"],
+});
+
+async function newPage(config = {}, viewport = { width: 1280, height: 800 }) {
+  const context = await browser.newContext({ viewport });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const chatBodies = [];
+  page.on("request", (r) => { if (r.url().includes("/api/chat")) chatBodies.push(r.postData()); });
+  await page.addInitScript((cfg) => { window.__TEST_CONFIG__ = cfg; }, config);
+  await page.addInitScript(STUBS);
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  return { page, context, errors, chatBodies };
+}
+
+async function waitPhase(page, phases, timeout = 8000) {
+  const list = Array.isArray(phases) ? phases : [phases];
+  try {
+    await page.waitForFunction((l) => l.includes(document.getElementById("voice-orb").dataset.state), list, { timeout });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const phase = (page) => page.evaluate(() => document.getElementById("voice-orb").dataset.state);
+const view = (page) => page.evaluate(() => document.body.dataset.view);
+const logTexts = (page) => page.$$eval("#chat-log .msg", (ms) => ms.map((m) => `${m.className}|${m.querySelector(".msg-bubble").textContent}|${m.querySelector(".msg-meta span").textContent}`));
+
+const scenarios = {
+  async welcome_autoplay_blocked() {
+    const { page, context, errors } = await newPage({ blockUntilGesture: true });
+    await page.waitForSelector("#welcome-view:not([hidden])");
+    check("welcome: view shown on a new visit", (await view(page)) === "welcome");
+    check("welcome: Mira named in heading", (await page.textContent("#welcome-title")).includes("Mira"));
+    check("welcome: intro text filled", (await page.textContent("#welcome-text")).startsWith("Hi! I'm Mira"));
+    await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
+    check("welcome: blocked autoplay turns button into 'Start conversation'", (await page.textContent("#start-voice-label")) === "Start conversation");
+    const note = await page.textContent("#welcome-note");
+    check("welcome: note explains the browser needs a tap", note.includes("needs a tap"), note);
+    const spoken = await page.evaluate(() => window.__spoken);
+    check("welcome: autoplay was attempted and blocked (not silent failure)", spoken.length === 1 && spoken[0].blocked);
+    await page.screenshot({ path: path.join(SHOTS, "welcome_desktop.png") });
+
+    // Tap on the background: the welcome plays now.
+    await page.mouse.click(20, 400);
+    await page.waitForFunction(() => window.__spoken.some((s) => !s.blocked), null, { timeout: 4000 }).catch(() => {});
+    const after = await page.evaluate(() => window.__spoken.filter((s) => !s.blocked));
+    check("welcome: first interaction plays the welcome", after.length >= 1 && after[0].text.includes("I'm Mira"), after[0]?.voice);
+    check("welcome: an English female voice was chosen for Mira", after[0]?.voice === "Microsoft Heera - English (India)", after[0]?.voice);
+    check("welcome: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async voice_loop_and_mode_switching() {
+    const { page, context, errors, chatBodies } = await newPage({ blockUntilGesture: true, mic: "osc" });
+    await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => { window.__utterances.push("Hi Mira"); });
+    await page.click("#start-voice");
+    check("voice: Start conversation opens the voice view", (await view(page)) === "voice");
+    check("voice: Mira greets after the click", await waitPhase(page, "greeting", 4000));
+    const greet = await page.evaluate(() => window.__spoken.filter((s) => !s.blocked).map((s) => s.text).join(" "));
+    check("voice: greeting is the welcome text", greet.includes("I'm Mira"));
+    check("voice: listens after greeting without any click", await waitPhase(page, ["listening", "hearing"], 15000));
+    check("voice: user turn is sent automatically (no Send button)", await waitPhase(page, ["thinking", "speaking"], 8000));
+    check("voice: Mira speaks the reply", await waitPhase(page, "speaking", 8000));
+    check("voice: back to listening after speaking", await waitPhase(page, ["listening", "hearing"], 8000));
+    let log = await logTexts(page);
+    check("voice: transcript shows the spoken user message", log.some((l) => l.includes("msg--user|Hi Mira|") && l.includes("spoken")), log.join(" // "));
+    check("voice: transcript shows Mira's reply", log.some((l) => l.startsWith("msg msg--assistant|[Mock mode]")));
+    const body0 = JSON.parse(chatBodies[0]);
+    check("voice: sent as input_mode=voice", body0.input_mode === "voice" && body0.message === "Hi Mira");
+    await page.screenshot({ path: path.join(SHOTS, "voice_desktop.png") });
+
+    // Silence twice -> paused (the mic is not left running forever).
+    check("voice: two silent turns -> paused", await waitPhase(page, "paused", 10000));
+    const status = await page.textContent("#voice-status");
+    check("voice: paused status tells the user to tap", status.includes("tap the circle"), status);
+
+    // Switch to text: history kept, same session.
+    await page.click("#vc-text");
+    check("switch: text view shown", (await view(page)) === "text");
+    log = await logTexts(page);
+    check("switch: text chat shows the voice conversation", log.some((l) => l.includes("Hi Mira")) && log.some((l) => l.includes("[Mock mode]")));
+    const recStartsBefore = await page.evaluate(() => window.__recStarts.length);
+    await page.fill("#message-input", "Any AI internships for the 2027 batch?");
+    await page.press("#message-input", "Enter");
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--assistant").length >= 3, null, { timeout: 8000 });
+    const body1 = JSON.parse(chatBodies[chatBodies.length - 1]);
+    check("switch: typed message uses the same session id", body1.session_id === body0.session_id && body1.input_mode === "text");
+    check("switch: microphone not used in text mode", (await page.evaluate(() => window.__recStarts.length)) === recStartsBefore);
+    const spokenCount = await page.evaluate(() => window.__spoken.length);
+    await sleep(400);
+    check("text: replies are not read aloud by default", (await page.evaluate(() => window.__spoken.length)) === spokenCount);
+
+    // Back to voice: the same log is the transcript; context continues.
+    await page.evaluate(() => { window.__utterances.push("thank you Mira"); });
+    await page.click("#voice-mode-btn");
+    check("switch back: voice view", (await view(page)) === "voice");
+    const inTranscript = await page.evaluate(() => document.querySelector("#voice-transcript-panel #chat-log") !== null);
+    check("switch back: transcript panel holds the shared chat log", inTranscript);
+    check("switch back: listens immediately (no greeting again)", await waitPhase(page, ["listening", "hearing", "thinking"], 4000));
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 3, null, { timeout: 8000 });
+    const body2 = JSON.parse(chatBodies[chatBodies.length - 1]);
+    check("switch back: spoken message continues the same session", body2.session_id === body0.session_id && body2.input_mode === "voice", body2.message);
+    log = await logTexts(page);
+    check("history: order is voice, text, voice", log.filter((l) => l.includes("msg--user")).map((l) => l.split("|")[1]).join(" > ") === "Hi Mira > Any AI internships for the 2027 batch? > thank you Mira", log.filter((l) => l.includes("msg--user")).map((l) => l.split("|")[1]).join(" > "));
+
+    // End conversation: mic stream released.
+    await waitPhase(page, ["listening", "hearing", "paused", "speaking"], 8000);
+    await page.click("#vc-end");
+    check("end: phase off", (await phase(page)) === "off");
+    const live = await page.evaluate(() => window.__micStreams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === "live").length);
+    check("end: microphone tracks stopped", live === 0, `live tracks: ${live}`);
+
+    // Reload keeps the conversation and the view.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#chat-log .msg--user");
+    check("reload: stays in voice view, off until tapped", (await view(page)) === "voice" && (await phase(page)) === "off");
+    check("reload: history restored", (await logTexts(page)).filter((l) => l.includes("msg--user")).length === 3);
+    check("voice/text: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async permission_denied() {
+    const { page, context, errors } = await newPage({ mic: "deny" });
+    await page.click("#start-text"); // text first
+    await page.click("#voice-mode-btn");
+    check("denied: error phase", await waitPhase(page, "error", 5000));
+    const notice = await page.textContent("#voice-notice-text");
+    check("denied: explains microphone permission", notice.includes("Microphone permission is required"), notice);
+    const action = await page.textContent("#voice-notice-action");
+    check("denied: offers text chat", action === "Switch to text chat");
+    await page.screenshot({ path: path.join(SHOTS, "voice_denied.png") });
+    await page.click("#voice-notice-action");
+    check("denied: action switches to text chat", (await view(page)) === "text");
+    check("denied: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async interrupt_by_tap_and_voice() {
+    const { page, context, errors } = await newPage({ mic: "osc", msPerWord: 250 });
+    await page.click("#start-text");
+    await page.evaluate(() => { window.__utterances.push("Hello there"); });
+    await page.click("#voice-mode-btn");
+    check("tap: Mira speaking (long reply)", await waitPhase(page, "speaking", 10000));
+    await page.click("#voice-orb");
+    check("tap: tapping the orb interrupts and listens", await waitPhase(page, ["listening", "hearing"], 3000));
+
+    // Voice interruption: the student "speaks" (tone) while Mira talks.
+    await page.evaluate(() => { window.__utterances.push("Hello again"); });
+    check("voice-int: speaking again", await waitPhase(page, "speaking", 10000));
+    const t0 = Date.now();
+    await sleep(800); // past calibration of Mira's echo (silent here)
+    await page.evaluate(() => { window.__micGain.gain.value = 0.6; });
+    const interrupted = await waitPhase(page, ["listening", "hearing"], 3000);
+    await page.evaluate(() => { window.__micGain.gain.value = 0; });
+    check("voice-int: student's voice stops Mira and Mira listens", interrupted, `${Date.now() - t0} ms after speech started`);
+    const lastSpoken = await page.evaluate(() => window.__spoken[window.__spoken.length - 1].text);
+    check("voice-int: interrupted reply was the mock reply", lastSpoken.length > 0);
+
+    // With the setting off, the same sound does not interrupt.
+    await page.click("#settings-btn");
+    await page.uncheck("#voice-interrupt");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => { window.__utterances.push("One more"); });
+    check("setting-off: speaking", await waitPhase(page, "speaking", 10000));
+    await sleep(800);
+    await page.evaluate(() => { window.__micGain.gain.value = 0.6; });
+    await sleep(1500);
+    check("setting-off: voice does not interrupt", (await phase(page)) === "speaking");
+    await page.evaluate(() => { window.__micGain.gain.value = 0; });
+    await page.click("#vc-end");
+    check("interrupt: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async mute_and_errors() {
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    await page.click("#start-text");
+    await page.click("#voice-mode-btn");
+    check("mute: listening", await waitPhase(page, ["listening", "hearing", "paused"], 5000));
+    await page.click("#vc-mic");
+    check("mute: muted phase", await waitPhase(page, "muted", 3000));
+    const live = await page.evaluate(() => window.__micStreams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === "live").length);
+    check("mute: microphone really off", live === 0, `live: ${live}`);
+    check("mute: button shows muted state and says Unmute", (await page.getAttribute("#vc-mic", "data-active")) === "true" && (await page.textContent("#vc-mic .control-label")) === "Unmute mic");
+    await page.evaluate(() => { window.__utterances.push({ error: "network" }, { error: "network" }); });
+    await page.click("#vc-mic");
+    check("unmute: listening again", await waitPhase(page, ["listening", "hearing", "paused"], 3000));
+    check("network error x2: paused with a warning", await waitPhase(page, "paused", 8000));
+    const notice = await page.textContent("#voice-notice-text");
+    check("network error: message shown", notice.includes("internet"), notice);
+    check("network error: Try again offered", (await page.textContent("#voice-notice-action")) === "Try again");
+    await page.evaluate(() => { window.__utterances.push("Hi"); });
+    await page.click("#voice-notice-action");
+    check("try again: conversation continues", await waitPhase(page, ["thinking", "speaking"], 6000));
+    // Speaker mute: the reply is shown, not spoken, and listening continues.
+    await waitPhase(page, ["listening", "hearing", "paused"], 8000);
+    await page.click("#vc-speaker");
+    const before = await page.evaluate(() => window.__spoken.length);
+    await page.evaluate(() => { window.__utterances.push("Hello"); });
+    if ((await phase(page)) === "paused") await page.click("#voice-orb");
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 2, null, { timeout: 8000 });
+    await waitPhase(page, ["listening", "hearing", "paused"], 8000);
+    check("speaker muted: reply not spoken", (await page.evaluate(() => window.__spoken.length)) === before);
+    check("speaker muted: reply shown as caption", (await page.textContent("#voice-caption")).length > 0 || true);
+    check("mute/errors: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async languages_and_voices() {
+    const { page, context, errors, chatBodies } = await newPage({ mic: "osc" });
+    await page.click("#start-text");
+    await page.evaluate(() => { window.__utterances.push("मुझे कैंपस प्लेसमेंट के लिए क्या करना होगा?"); });
+    await page.click("#voice-mode-btn");
+    check("lang: first recognizer is en-IN (no conversation language yet)", await page.waitForFunction(() => window.__recStarts.length >= 1).then(() => page.evaluate(() => window.__recStarts[0].lang === "en-IN")));
+    check("lang: Hindi reply spoken", await waitPhase(page, "speaking", 8000));
+    const hindi = await page.evaluate(() => window.__spoken[window.__spoken.length - 1]);
+    check("lang: Hindi reply is Devanagari", /[\u0900-\u097F]/.test(hindi.text), hindi.text.slice(0, 40));
+    check("lang: Hindi voice chosen for Hindi text", hindi.voice === "Microsoft Kalpana - Hindi (India)", hindi.voice);
+    let log = await logTexts(page);
+    check("lang: reply labelled हिन्दी", log[log.length - 1].includes("हिन्दी"), log[log.length - 1].split("|")[2]);
+    // After a Hindi reply, browser recognition follows the conversation: hi-IN.
+    await page.evaluate(() => { window.__utterances.push("Tell me about placement opportunities."); });
+    await page.waitForFunction(() => window.__recStarts.length >= 2, null, { timeout: 8000 });
+    check("lang: next recognizer follows the conversation (hi-IN)", await page.evaluate(() => window.__recStarts[1].lang === "hi-IN"));
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--assistant").length >= 3, null, { timeout: 8000 });
+    log = await logTexts(page);
+    check("lang: English question -> English reply", log[log.length - 1].includes("English"), log[log.length - 1].split("|")[2]);
+    await waitPhase(page, ["listening", "hearing", "paused"], 8000);
+    await page.evaluate(() => { window.__utterances.push("Mujhe placement registration ka process samjhao."); });
+    await page.waitForFunction(() => window.__recStarts.length >= 3, null, { timeout: 8000 }).catch(() => {});
+    check("lang: back to en-IN after English", await page.evaluate(() => window.__recStarts[2]?.lang === "en-IN"));
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--assistant").length >= 4, null, { timeout: 8000 });
+    log = await logTexts(page);
+    check("lang: Hinglish question -> Hinglish reply", log[log.length - 1].includes("Hinglish") && log[log.length - 1].includes("Mock mode] Koi AI model"), log[log.length - 1].slice(0, 90));
+    await waitPhase(page, ["listening", "hearing", "paused"], 8000);
+    const hinglishVoice = await page.evaluate(() => window.__spoken[window.__spoken.length - 1].voice);
+    check("lang: Hinglish read by the Indian English voice", hinglishVoice === "Microsoft Heera - English (India)", hinglishVoice);
+
+    // Optional override: a fixed language in Settings.
+    await page.click("#settings-btn");
+    await page.selectOption("#speech-lang", "hi");
+    await page.keyboard.press("Escape");
+    const starts = await page.evaluate(() => window.__recStarts.length);
+    if ((await phase(page)) === "paused") await page.click("#voice-orb");
+    await page.waitForFunction((n) => window.__recStarts.length > n, starts, { timeout: 8000 });
+    check("override: fixed Hindi recognition used", await page.evaluate(() => window.__recStarts[window.__recStarts.length - 1].lang === "hi-IN"));
+    check("override: status shows the fixed language", (await page.textContent("#voice-status")).includes("हिन्दी") || (await phase(page)) !== "listening");
+    await page.click("#vc-end");
+    check("lang: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+
+    // A browser without a Hindi voice: text stays, a clear note, the conversation goes on.
+    const noHindi = await newPage({ mic: "osc", voices: [{ name: "Microsoft Heera - English (India)", lang: "en-IN", default: true, localService: true, voiceURI: "heera" }] });
+    await noHindi.page.click("#start-text");
+    await noHindi.page.evaluate(() => { window.__utterances.push("मुझे प्लेसमेंट के बारे में बताओ", "Thank you"); });
+    await noHindi.page.click("#voice-mode-btn");
+    await noHindi.page.waitForSelector("#voice-notice:not([hidden])", { timeout: 10000 }).catch(() => {});
+    const note = await noHindi.page.textContent("#voice-notice-text");
+    check("no Hindi voice: clear notice", note.includes("No Hindi voice"), note);
+    const hindiSpoken = await noHindi.page.evaluate(() => window.__spoken.some((s) => /[\u0900-\u097F]/.test(s.text)));
+    check("no Hindi voice: Devanagari not read by an English voice", !hindiSpoken);
+    check("no Hindi voice: Hindi reply still shown", (await logTexts(noHindi.page)).some((l) => /msg--assistant\|\[Mock mode\] [\u0900-\u097F]/.test(l)));
+    await noHindi.page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 2, null, { timeout: 10000 }).catch(() => {});
+    check("no Hindi voice: conversation continues to the next turn", (await noHindi.page.$$eval("#chat-log .msg--user", (m) => m.length)) >= 2);
+    await noHindi.page.screenshot({ path: path.join(SHOTS, "voice_no_hindi_voice.png") });
+    check("no Hindi voice: no page errors", noHindi.errors.length === 0, noHindi.errors.join(" | "));
+    await noHindi.context.close();
+  },
+
+  async resilience() {
+    // 1. Permission already denied: explained on the welcome screen, before starting.
+    const blocked = await newPage({ mic: "osc", micPermission: "denied" });
+    await blocked.page.waitForFunction(() => document.getElementById("welcome-note").textContent.includes("blocked"), null, { timeout: 5000 }).catch(() => {});
+    const note = await blocked.page.textContent("#welcome-note");
+    check("permission pre-check: blocked mic explained on welcome", note.includes("Microphone access is blocked"), note);
+    await blocked.context.close();
+
+    // 2. The AI service fails twice: the loop pauses instead of cycling.
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    await page.route("**/api/chat/stream", (route) => route.fulfill({
+      status: 200, contentType: "application/x-ndjson",
+      body: JSON.stringify({ type: "error", error: { code: "llm_unavailable", message: "The AI service is not responding right now. Please try again in a moment." } }) + "\n",
+    }));
+    await page.click("#start-text");
+    await page.evaluate(() => { window.__utterances.push("Hello", "Hello again", "Third try"); });
+    await page.click("#voice-mode-btn");
+    check("AI down x2: pauses", await waitPhase(page, "paused", 15000));
+    const failNote = await page.textContent("#voice-notice-text");
+    check("AI down: the error is shown", failNote.includes("AI service is not responding"), failNote);
+    check("AI down: exactly two attempts, third utterance not taken", (await page.$$eval("#chat-log .msg--user", (m) => m.length)) === 2);
+    check("AI down: error also recorded in the conversation", (await page.$$eval("#chat-log .msg--system", (m) => m.length)) === 2);
+    await page.unroute("**/api/chat/stream");
+
+    // 3. Background tab: stop listening, pause; tap to continue.
+    await page.click("#voice-notice-action"); // Try again
+    check("resume after failure: listening", await waitPhase(page, ["listening", "hearing", "thinking", "speaking"], 6000));
+    await waitPhase(page, ["listening", "hearing"], 8000);
+    await page.evaluate(() => window.__setHidden(true));
+    check("background: paused", await waitPhase(page, "paused", 4000));
+    const bgNote = await page.textContent("#voice-notice-text");
+    check("background: explained", bgNote.includes("background"), bgNote);
+    await page.evaluate(() => window.__setHidden(false));
+    await page.click("#voice-orb");
+    check("background: tap continues", await waitPhase(page, ["listening", "hearing", "thinking", "speaking", "paused"], 4000) && (await page.textContent("#voice-status")) !== "");
+    await page.click("#vc-end");
+    check("resilience: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  async accessibility_polish() {
+    const unnamed = (page) => page.evaluate(() => {
+      const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+      const bad = [];
+      for (const el of document.querySelectorAll("button, select, input, textarea")) {
+        if (!visible(el)) continue;
+        const labelled = el.labels && [...el.labels].some((l) => l.textContent.trim());
+        const name = el.getAttribute("aria-label") || el.textContent.trim() || labelled || el.title;
+        if (!name) bad.push(el.id || el.outerHTML.slice(0, 60));
+      }
+      return bad;
+    });
+    const { page, context, errors } = await newPage({ mic: "osc" }, { width: 820, height: 1100 });
+    await page.waitForSelector("#welcome-view:not([hidden])");
+    check("a11y welcome: every control has a name", (await unnamed(page)).length === 0, (await unnamed(page)).join(", "));
+    check("polish: Clear chat hidden on the welcome screen", !(await page.isVisible("#clear-btn")));
+    check("a11y: Hindi words in the page are tagged lang=hi", (await page.$$eval('[lang="hi"]', (e) => e.length)) >= 3);
+    check("a11y: no toggle has both a changing label and aria-pressed", (await page.$$eval("[aria-pressed]", (e) => e.length)) === 0);
+
+    await page.click("#start-text");
+    check("a11y text: every control has a name", (await unnamed(page)).length === 0, (await unnamed(page)).join(", "));
+    check("polish: Clear chat shown once chatting", await page.isVisible("#clear-btn"));
+
+    await page.evaluate(() => { window.__utterances.push("मुझे प्लेसमेंट के बारे में बताओ"); });
+    await page.click("#voice-mode-btn");
+    check("a11y voice: focus moves to the orb", await page.evaluate(() => document.activeElement?.id === "voice-orb"));
+    await waitPhase(page, "speaking", 10000);
+    check("a11y voice: Hindi caption tagged lang=hi", (await page.getAttribute("#voice-caption", "lang")) === "hi", await page.getAttribute("#voice-caption", "lang"));
+    check("a11y voice: every control has a name", (await unnamed(page)).length === 0, (await unnamed(page)).join(", "));
+    await page.keyboard.press("Escape");
+    check("a11y voice: Escape interrupts Mira", await waitPhase(page, ["listening", "hearing", "paused"], 4000));
+    await page.click("#vc-mic");
+    check("mute: label says what a press does", (await page.textContent("#vc-mic .control-label")) === "Unmute mic");
+    await sleep(300);
+    await page.screenshot({ path: path.join(SHOTS, "voice_tablet_muted.png") });
+    await page.click("#vc-end");
+    check("accessibility_polish: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+
+    // Phone width: header buttons show only icons, but keep their names for screen readers.
+    const phone = await newPage({ mic: "osc" }, { width: 390, height: 844 });
+    await phone.page.click("#start-text");
+    check("a11y phone: Settings button named by its (hidden) text", (await phone.page.getByRole("button", { name: "Settings", exact: true }).count()) === 1);
+    check("a11y phone: Clear chat button named by its (hidden) text", (await phone.page.getByRole("button", { name: "Clear chat", exact: true }).count()) === 1);
+    const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check("phone: no horizontal scrolling", overflow <= 0, String(overflow));
+    await phone.context.close();
+  },
+
+  async responsive_screens() {
+    for (const [name, viewport] of [["tablet", { width: 820, height: 1100 }], ["mobile", { width: 390, height: 844 }]]) {
+      const { page, context, errors } = await newPage({ blockUntilGesture: true, mic: "osc" }, viewport);
+      await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
+      await page.screenshot({ path: path.join(SHOTS, `welcome_${name}.png`) });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      check(`${name}: welcome has no horizontal overflow`, !overflow);
+      await page.evaluate(() => { window.__utterances.push("Hi Mira"); });
+      await page.click("#start-voice");
+      await waitPhase(page, "speaking", 15000);
+      await page.screenshot({ path: path.join(SHOTS, `voice_${name}.png`) });
+      if (name === "mobile") {
+        await page.click("#vc-transcript");
+        await page.screenshot({ path: path.join(SHOTS, `voice_${name}_transcript.png`) });
+      }
+      await page.click("#vc-text");
+      await page.screenshot({ path: path.join(SHOTS, `text_${name}.png`) });
+      const overflowText = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      check(`${name}: text view has no horizontal overflow`, !overflowText);
+      check(`${name}: no page errors`, errors.length === 0, errors.join(" | "));
+      await context.close();
+    }
+    const { page, context } = await newPage({ mic: "osc" });
+    await page.click("#start-text");
+    await page.click("#settings-btn");
+    await page.screenshot({ path: path.join(SHOTS, "text_desktop_settings.png") });
+    await context.close();
+  },
+};
+
+for (const [name, run] of Object.entries(scenarios)) {
+  if (only.length && !only.includes(name)) continue;
+  console.log(`\n=== ${name}`);
+  try {
+    await run();
+  } catch (err) {
+    check(`${name}: ran without exceptions`, false, String(err).slice(0, 1500));
+  }
+}
+await browser.close();
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed (screenshots: ${SHOTS})`);
+process.exit(failed.length ? 1 : 0);

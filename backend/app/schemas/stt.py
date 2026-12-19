@@ -13,7 +13,7 @@ class TranscriptResponse(BaseModel):
     text: str
     # high: looks reliable. low: probably misheard (warning explains). none: no speech detected.
     confidence: Literal["high", "low", "none"]
-    language: Literal["en", "hi", "hinglish"]
+    language: Literal["auto", "en", "hi", "hinglish"]  # what was asked for; "auto" = detected
     detected_language: str | None = None
     duration_seconds: float | None = None
     warning: str | None = None

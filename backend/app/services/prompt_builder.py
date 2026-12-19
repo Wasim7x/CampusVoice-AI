@@ -3,24 +3,59 @@
 The prompt lives in a markdown file so it can be read and edited without touching Python.
 `string.Template` ($placeholders) is used instead of str.format, so braces in the prompt text
 never break formatting.
+
+The language line is rebuilt every turn from the language decision (services/language.py): which
+language to reply in, and why. Saying why matters: "the student just asked for Hindi" tells the
+model to switch firmly; "the message is too short to tell" tells it to stay in the current one.
 """
 
 from datetime import date
 from pathlib import Path
 from string import Template
 
-from app.services.language import Language
+from app.services.language import Language, LanguageReason
 
 PROMPT_FILE = Path(__file__).resolve().parent.parent / "prompts" / "system_prompt.md"
 
-LANGUAGE_HINTS: dict[Language, str] = {
-    "en": "The student's latest message is in English, so reply in English.",
-    "hi": "The student's latest message is in Hindi (Devanagari script), so reply in Hindi using Devanagari script.",
+LANGUAGE_NAMES: dict[Language, str] = {
+    "en": "English",
+    "hi": "Hindi",
+    "hinglish": "Hinglish",
+}
+# What "reply in X" means, in words a model follows reliably.
+LANGUAGE_RULES: dict[Language, str] = {
+    "en": "reply in English.",
+    "hi": (
+        "reply in Hindi using Devanagari script. Keep names, company names, ticket IDs, email addresses "
+        "and common campus terms (CGPA, internship, batch, placement) in their usual English form."
+    ),
     "hinglish": (
-        "The student's latest message is in Hinglish (Hindi written in Roman letters), so reply in "
-        "Hinglish using Roman letters, not Devanagari."
+        "reply in Hinglish using Roman letters, not Devanagari: natural Hindi sentence structure mixed "
+        "with the English words Indian students normally use (placement, eligibility, CGPA, "
+        "registration, deadline), the way they type it."
     ),
 }
+# Kept for older callers and tests: the plain hint for each language.
+LANGUAGE_HINTS: dict[Language, str] = {
+    language: f"The student's latest message is in {LANGUAGE_NAMES[language]}, so {rule}"
+    for language, rule in LANGUAGE_RULES.items()
+}
+
+
+def language_hint(language: Language, reason: LanguageReason = "words") -> str:
+    name, rule = LANGUAGE_NAMES[language], LANGUAGE_RULES[language]
+    if reason == "request":
+        return f"The student just asked you to use {name}, so switch to it now, whatever language was used before: {rule}"
+    if reason == "context":
+        # Even when those few words are English ("ok thanks"): live testing showed the model would
+        # otherwise switch to English after a Hindi conversation.
+        return (
+            f"The student's latest message is too short to show a language, so continue in {name}, the "
+            f"language of this conversation, even if it is a few English words like \"ok\" or \"thanks\": {rule}"
+        )
+    if reason == "default":
+        return f"The student's latest message does not show a language, so {rule}"
+    return LANGUAGE_HINTS[language]
 
 
 INPUT_HINTS = {
@@ -29,7 +64,9 @@ INPUT_HINTS = {
         "The student's latest message came from speech recognition, so it may contain mistakes, "
         "especially in names, email addresses, ticket IDs and Hinglish words. If something important "
         "is unclear or looks wrong, ask them to repeat it or type it. Spoken emails may look like "
-        "\"name dot surname at gmail dot com\": turn that into a normal address and read it back."
+        "\"name dot surname at gmail dot com\": turn that into a normal address and read it back. "
+        "This may be a live voice conversation, so answer in 1 to 3 short spoken sentences without "
+        "lists or symbols, and ask at most one question at a time."
     ),
 }
 
@@ -39,12 +76,18 @@ def load_system_template(path: Path = PROMPT_FILE) -> Template:
 
 
 def build_system_prompt(
-    template: Template, *, today: date, language: Language, capabilities: str, input_mode: str = "text"
+    template: Template,
+    *,
+    today: date,
+    language: Language,
+    capabilities: str,
+    input_mode: str = "text",
+    language_reason: LanguageReason = "words",
 ) -> str:
     # substitute() (not safe_substitute) fails loudly if the template and code drift apart.
     return template.substitute(
         today=today.strftime("%d %B %Y"),
-        language_hint=LANGUAGE_HINTS[language],
+        language_hint=language_hint(language, language_reason),
         input_hint=INPUT_HINTS[input_mode],
         capabilities=capabilities,
     )

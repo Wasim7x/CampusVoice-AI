@@ -27,6 +27,7 @@ def build_response(request: ChatRequest, agent: Agent, result: AgentResult) -> C
         reply=result.reply,
         source="mock" if agent.llm.name == "mock" else "agent",
         language=result.language,
+        language_reason=result.language_reason,
         speech_text=to_speech_text(result.reply, result.language),
         events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
         pending_ticket=PendingTicketSummary(**result.pending_ticket) if result.pending_ticket else None,

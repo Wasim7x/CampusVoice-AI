@@ -1,62 +1,110 @@
-// CampusConnect UI controller.
-// Responsibilities: render the conversation, send messages, show what is happening (activity bar),
-// show server status, clear the chat, action cards (ticket confirmation, created ticket, ticket
-// status), sources under answers, the "Check a ticket" form, voice input and spoken replies.
-// Text is inserted with textContent or safe DOM building (format.js), never innerHTML, so text from
-// a student or the AI cannot inject HTML or scripts into the page.
+// Mira (CampusConnect) UI controller.
 //
-// Cards and sources are built from the server's structured data (pending_ticket, tool events), never
-// from the AI's wording: a "Ticket created" card only appears when the database returned a ticket.
+// Three views share ONE conversation: the same session id, the same history and the same chat log
+// element (it is moved between the text view and the voice transcript). That is how switching
+// between voice and text never loses context: there is only one conversation to begin with, and
+// the server-side agent behind it is the same for both.
+//
+//   welcome  Mira introduces herself (spoken when the browser allows it); start voice or text.
+//   voice    hands-free conversation: listen -> think -> speak -> listen (conversation.js).
+//   text     the chat: typing, optional dictation, cards, sources, ticket lookup.
+//
+// Every message, typed or spoken, goes through runTurn() -> POST /api/chat/stream -> the agent.
+//
+// Text is inserted with textContent or safe DOM building (format.js), never innerHTML, so text from
+// a student or the AI cannot inject HTML or scripts into the page. Cards and sources are built from
+// the server's structured data (pending_ticket, tool events), never from the AI's wording.
 
 import { clearSession, getHealth, getTicketStatus, sendChat } from "./api.js";
 import { collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } from "./cards.js";
+import { VoiceConversation } from "./conversation.js";
 import { renderRichText } from "./format.js";
-import { VOICE_LANGUAGES, chooseEngine, listen } from "./stt.js";
+import { monitorAllowed, openMicMonitor } from "./mic-monitor.js";
+import { CONVERSATION_TIMING, VOICE_LANGUAGES, chooseEngine, listen, resolveRecognitionLanguage } from "./stt.js";
 import { SPEEDS, isSpeaking, speak, stopSpeaking, ttsSupported } from "./tts.js";
 
 const STORAGE_KEYS = {
+  // per tab (sessionStorage)
   session: "cc.sessionId",
   history: "cc.history",
-  voiceLang: "cc.voiceLang",
+  view: "cc.view",
+  welcomed: "cc.welcomeHeard",
+  // preferences (localStorage)
+  speechLang: "cc.speechLang",
   speakReplies: "cc.speakReplies",
   speechSpeed: "cc.speechSpeed",
+  voiceInterrupt: "cc.voiceInterrupt",
 };
 const MAX_STORED_MESSAGES = 100;
 const HEALTH_INTERVAL_MS = 30000;
 const WELCOME_TEXT =
-  "Hi! I'm CampusConnect, your campus helpdesk assistant. Ask me about placement opportunities, " +
-  "eligibility, or placement FAQs, or tell me about an issue and I'll help you raise a support ticket. " +
-  "You can type or speak in English, Hindi or Hinglish.";
+  "Hi! I'm Mira, your CampusConnect AI assistant. I can help you with placement opportunities, " +
+  "eligibility requirements, placement FAQs and support tickets. You can simply talk to me, or switch " +
+  "to text chat whenever you prefer. How can I help you today?";
+const WELCOME_AUTOPLAY_TIMEOUT_MS = 2500;
+const LANGUAGE_LABELS = { en: "English", hi: "हिन्दी", hinglish: "Hinglish" };
+// HTML lang values, so screen readers read Hindi with a Hindi voice (Hinglish is Hindi in Roman letters).
+const HTML_LANG = { en: "en", hi: "hi", hinglish: "hi-Latn" };
 
+const $ = (id) => document.getElementById(id);
 const els = {
-  log: document.getElementById("chat-log"),
-  activity: document.getElementById("activity"),
-  activityText: document.getElementById("activity-text"),
-  activityStop: document.getElementById("activity-stop"),
-  form: document.getElementById("composer"),
-  input: document.getElementById("message-input"),
-  send: document.getElementById("send-btn"),
-  clear: document.getElementById("clear-btn"),
-  status: document.getElementById("status-pill"),
+  // shared
+  status: $("status-pill"),
   statusLabel: document.querySelector("#status-pill .status-label"),
   statusDetail: document.querySelector("#status-pill .status-detail"),
+  clear: $("clear-btn"),
+  settingsButton: $("settings-btn"),
+  settingsPanel: $("settings-panel"),
+  speechLang: $("speech-lang"),
+  speechSpeed: $("speech-speed"),
+  speakReplies: $("speak-replies"),
+  voiceInterrupt: $("voice-interrupt"),
+  // welcome
+  welcomeView: $("welcome-view"),
+  welcomeOrb: $("welcome-orb"),
+  welcomeText: $("welcome-text"),
+  welcomeNote: $("welcome-note"),
+  startVoice: $("start-voice"),
+  startVoiceLabel: $("start-voice-label"),
+  startText: $("start-text"),
+  // voice
+  voiceView: $("voice-view"),
+  voiceOrb: $("voice-orb"),
+  voiceStatus: $("voice-status"),
+  voiceCaption: $("voice-caption"),
+  voiceNotice: $("voice-notice"),
+  voiceNoticeText: $("voice-notice-text"),
+  voiceNoticeAction: $("voice-notice-action"),
+  vcMic: $("vc-mic"),
+  vcSpeaker: $("vc-speaker"),
+  vcText: $("vc-text"),
+  vcEnd: $("vc-end"),
+  vcTranscript: $("vc-transcript"),
+  transcriptPanel: $("voice-transcript-panel"),
+  // text
+  chatView: $("chat-view"),
+  chatPanel: document.querySelector(".chat-panel"),
+  log: $("chat-log"),
+  activity: $("activity"),
+  activityText: $("activity-text"),
+  activityStop: $("activity-stop"),
+  form: $("composer"),
+  input: $("message-input"),
+  send: $("send-btn"),
+  voiceModeButton: $("voice-mode-btn"),
   chips: Array.from(document.querySelectorAll(".chip[data-example]")),
-  lookupChip: document.getElementById("lookup-chip"),
-  lookupCard: document.getElementById("ticket-lookup"),
-  lookupForm: document.getElementById("lookup-form"),
-  lookupInput: document.getElementById("lookup-id"),
-  lookupButton: document.getElementById("lookup-btn"),
-  lookupMessage: document.getElementById("lookup-message"),
-  mic: document.getElementById("mic-btn"),
-  voiceLang: document.getElementById("voice-lang"),
-  voicePanel: document.getElementById("voice-panel"),
-  voiceState: document.getElementById("voice-state"),
-  voiceTranscript: document.getElementById("voice-transcript"),
-  voiceStop: document.getElementById("voice-stop"),
-  voiceCancel: document.getElementById("voice-cancel"),
-  speakToggle: document.getElementById("speak-toggle"),
-  speakToggleLabel: document.getElementById("speak-toggle-label"),
-  speechSpeed: document.getElementById("speech-speed"),
+  lookupChip: $("lookup-chip"),
+  lookupCard: $("ticket-lookup"),
+  lookupForm: $("lookup-form"),
+  lookupInput: $("lookup-id"),
+  lookupButton: $("lookup-btn"),
+  lookupMessage: $("lookup-message"),
+  mic: $("mic-btn"),
+  voicePanel: $("voice-panel"),
+  voiceState: $("voice-state"),
+  voiceTranscript: $("voice-transcript"),
+  voiceStop: $("voice-stop"),
+  voiceCancel: $("voice-cancel"),
 };
 
 // What the Yes / No buttons send. Kept in the conversation's language so the reply stays in it too.
@@ -65,7 +113,7 @@ const CONFIRM_REPLIES = {
   hi: { yes: "हाँ, टिकट बना दो", no: "नहीं, टिकट मत बनाओ" },
   hinglish: { yes: "Haan, ticket bana do", no: "Nahi, ticket mat banao" },
 };
-// What the activity bar says while a tool runs (reported live by the server, not guessed).
+// What Mira is doing while a tool runs (reported live by the server, not guessed).
 const TOOL_STATUS = {
   search_placement_records: "Searching placement records…",
   get_company_details: "Looking up company details…",
@@ -75,24 +123,57 @@ const TOOL_STATUS = {
   cancel_support_ticket: "Cancelling the ticket draft…",
   get_ticket_status: "Checking your ticket status…",
 };
-const PROCESSING_TEXT = "Processing your question…";
+const PROCESSING_TEXT = "Mira is thinking…";
+
+// Voice view wording for each conversation phase.
+const VOICE_STATUS = {
+  off: "Tap the circle to start talking",
+  starting: "Getting the microphone ready…",
+  greeting: "Mira is saying hello",
+  listening: "Listening…",
+  hearing: "Listening…",
+  thinking: "Thinking…",
+  speaking: "Mira is speaking",
+  paused: "Paused: tap the circle when you want to talk",
+  muted: "Your microphone is muted",
+  error: "Voice isn't available right now",
+};
+const ORB_LABELS = {
+  off: "Start talking",
+  starting: "Getting the microphone ready",
+  greeting: "Skip Mira's greeting and start talking",
+  listening: "Stop listening and send what I said",
+  hearing: "Stop listening and send what I said",
+  thinking: "Mira is thinking",
+  speaking: "Interrupt Mira",
+  paused: "Resume listening",
+  muted: "Unmute the microphone",
+  error: "Try voice again",
+};
 
 const state = {
   sessionId: null,
-  // [{ role: "user" | "assistant" | "system", text, ts, speech?, lang?, sources? }]
-  // or [{ role: "card", kind: "confirm" | "ticket" | "status", data, ts }]
+  // [{ role: "user" | "assistant" | "system", text, ts, via?, speech?, lang?, sources? }]
+  // or [{ role: "card", kind: "confirm" | "ticket" | "status", data, ts, lookup? }]
+  history: [],
+  view: null, // "welcome" | "voice" | "text"
   busy: false,
   activityText: PROCESSING_TEXT,
   maxChars: Number(els.input.maxLength) || 1000,
-  inputMode: "text", // becomes "voice" when the message box holds a speech transcript
+  inputMode: "text", // becomes "voice" when the message box holds a dictated transcript
   stt: null, // { provider, ready } from /api/health
   maxRecordingSeconds: 60,
-  voice: { phase: "idle", session: null, cancelled: false }, // phase: idle | listening | processing
-  // Spoken replies: on by default; `item` is the message element being read aloud.
-  speech: { enabled: true, speed: "normal", item: null, warned: new Set() },
+  dictation: { phase: "idle", session: null, cancelled: false }, // text-chat dictation: idle | listening | processing
+  // Spoken replies in text chat (off by default; voice mode always speaks unless Mira is muted).
+  speech: { enabled: false, speed: "normal", item: null, warned: new Set() },
+  speechLang: "auto", // optional Settings override for speech recognition
+  voiceInterrupt: true,
+  welcome: { heard: false, blocked: false, playing: false, unavailableShown: false },
+  voice: { level: 0, levelTimer: null },
+  micBlocked: false, // the browser reports microphone permission as denied for this site
 };
 
-// ---------- storage (sessionStorage can throw in some privacy modes) ----------
+// ---------- storage (sessionStorage / localStorage can throw in some privacy modes) ----------
 
 function storageGet(key) {
   try { return sessionStorage.getItem(key); } catch { return null; }
@@ -102,7 +183,6 @@ function storageSet(key, value) {
   try { sessionStorage.setItem(key, value); } catch { /* history just won't survive a refresh */ }
 }
 
-// Preferences (voice language, spoken replies) last across visits, so they use localStorage.
 function prefGet(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -126,10 +206,24 @@ function loadState() {
   } catch {
     state.history = [];
   }
+  state.welcome.heard = storageGet(STORAGE_KEYS.welcomed) === "yes";
+  state.speech.enabled = prefGet(STORAGE_KEYS.speakReplies) === "on";
+  state.speech.speed = SPEEDS[prefGet(STORAGE_KEYS.speechSpeed)] ? prefGet(STORAGE_KEYS.speechSpeed) : "normal";
+  state.speechLang = VOICE_LANGUAGES[prefGet(STORAGE_KEYS.speechLang)] ? prefGet(STORAGE_KEYS.speechLang) : "auto";
+  state.voiceInterrupt = prefGet(STORAGE_KEYS.voiceInterrupt) !== "off";
 }
 
 function saveHistory() {
   storageSet(STORAGE_KEYS.history, JSON.stringify(state.history.slice(-MAX_STORED_MESSAGES)));
+}
+
+/** The language of Mira's latest reply: what the conversation is currently in. */
+function conversationLanguage() {
+  for (let i = state.history.length - 1; i >= 0; i -= 1) {
+    const item = state.history[i];
+    if (item.role === "assistant" && item.lang) return item.lang;
+  }
+  return null;
 }
 
 // ---------- rendering ----------
@@ -141,12 +235,12 @@ function formatTime(ts) {
 function renderMessage(message) {
   if (message.role === "card") {
     renderCard(message);
-    return;
+    return null;
   }
   const { role, text, ts } = message;
   const item = document.createElement("article");
   item.className = `msg msg--${role}`;
-  if (message.lang) item.lang = { en: "en", hi: "hi", hinglish: "hi-Latn" }[message.lang] || "en";
+  if (message.lang) item.lang = HTML_LANG[message.lang] || "en";
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
@@ -156,9 +250,12 @@ function renderMessage(message) {
 
   const meta = document.createElement("div");
   meta.className = "msg-meta";
-  const who = { user: "You", assistant: "CampusConnect", system: "Notice" }[role] || role;
+  const who = { user: "You", assistant: "Mira", system: "Notice" }[role] || role;
+  const parts = [who, formatTime(ts)];
+  if (role === "user" && message.via === "voice") parts.push("spoken");
+  if (role === "assistant" && message.lang && !message.welcome) parts.push(LANGUAGE_LABELS[message.lang] || message.lang);
   const label = document.createElement("span");
-  label.textContent = `${who} · ${formatTime(ts)}`;
+  label.textContent = parts.join(" · ");
   meta.append(label);
   // Only the assistant's answers can be read aloud, never notices or error messages.
   if (role === "assistant" && message.speech && ttsSupported) meta.append(speakButton(item, message));
@@ -168,22 +265,26 @@ function renderMessage(message) {
   if (sources) item.append(sources);
   item.append(meta);
   els.log.append(item);
-  els.log.scrollTop = els.log.scrollHeight;
+  scrollLog();
   return item;
 }
 
 function renderCard({ kind, data }) {
   let card;
   if (kind === "confirm") {
-    card = confirmCard(data, CONFIRM_REPLIES[data.language] || CONFIRM_REPLIES.en, (answer) => submitMessage(answer));
+    card = confirmCard(data, CONFIRM_REPLIES[data.language] || CONFIRM_REPLIES.en, answerFromCard);
   } else if (kind === "status") {
     card = statusCard(data);
   } else {
     card = ticketCard(data);
   }
   els.log.append(card);
-  els.log.scrollTop = els.log.scrollHeight;
+  scrollLog();
   return card;
+}
+
+function scrollLog() {
+  els.log.scrollTop = els.log.scrollHeight;
 }
 
 // Only the newest confirmation card can be answered, and only while nothing is being sent.
@@ -193,7 +294,7 @@ function updateConfirmButtons() {
   const cards = els.log.querySelectorAll(".action-card--confirm");
   const conversation = state.history.filter((item) => !item.lookup);
   const last = conversation[conversation.length - 1];
-  const answerable = !state.busy && !voiceActive() && last?.role === "card" && last.kind === "confirm";
+  const answerable = !state.busy && !dictationActive() && last?.role === "card" && last.kind === "confirm";
   cards.forEach((card, index) => {
     const active = answerable && index === cards.length - 1;
     card.querySelectorAll("button").forEach((b) => { b.disabled = !active; });
@@ -203,7 +304,7 @@ function updateConfirmButtons() {
 
 function renderAll() {
   els.log.replaceChildren();
-  renderMessage({ role: "assistant", text: WELCOME_TEXT, speech: WELCOME_TEXT, lang: "en", ts: Date.now() });
+  renderMessage({ role: "assistant", text: WELCOME_TEXT, speech: WELCOME_TEXT, lang: "en", welcome: true, ts: Date.now() });
   state.history.forEach(renderMessage);
   updateConfirmButtons();
 }
@@ -227,7 +328,6 @@ function addCard(kind, data, extra = {}) {
 }
 
 function showResult(data) {
-  // The text is always shown first; speaking it is an extra that may or may not work.
   const { item, message } = addMessage("assistant", data.reply, {
     speech: data.speech_text || "",
     lang: data.language,
@@ -242,21 +342,78 @@ function showResult(data) {
     }
   }
   if (data.pending_ticket) addCard("confirm", { ...data.pending_ticket, language: data.language });
-  if (state.speech.enabled) speakMessage(item, message, { auto: true });
+  return { item, message };
 }
 
-function voiceActive() {
-  return state.voice.phase !== "idle";
+// ---------- one conversation turn (text and voice) ----------
+
+/**
+ * Send one student message to the agent and show the reply. Used by text chat AND voice mode, so
+ * both have the same history, cards, sources and safety rules. Resolves { data, item, message };
+ * rejects (after showing the error in the conversation) when the turn failed.
+ */
+async function runTurn(text, inputMode, { onTool } = {}) {
+  stopSpeaking(); // a new question makes the previous answer's audio irrelevant
+  addMessage("user", text, inputMode === "voice" ? { via: "voice" } : {});
+  setBusy(true);
+  try {
+    const data = await sendChat(state.sessionId, text, inputMode, {
+      onTool: (tool) => {
+        showToolActivity(tool);
+        onTool?.(tool);
+      },
+    });
+    return { data, ...showResult(data) };
+  } catch (err) {
+    addMessage("system", err.message || "Something went wrong. Please try again.");
+    if (err.code === "network_error" || err.code === "timeout") refreshHealth();
+    throw err;
+  } finally {
+    setBusy(false);
+  }
 }
 
-// One place decides what is clickable: nothing can be sent while a reply is pending or the
-// microphone is in use.
+/** Text chat: send what is in the message box (or a chip / card answer). */
+async function submitMessage(rawText, inputMode = "text") {
+  const text = rawText.trim();
+  if (state.busy || dictationActive() || !text) return; // ignore empty input, double submissions, and sends mid-recording
+  if (text.length > state.maxChars) {
+    addMessage("system", `Your message is too long. Please keep it under ${state.maxChars} characters.`);
+    return;
+  }
+  els.input.value = "";
+  state.inputMode = "text";
+  hideDictationPanel();
+  autoGrow();
+  try {
+    const { item, message } = await runTurn(text, inputMode);
+    if (state.speech.enabled) speakMessage(item, message, { auto: true });
+  } catch {
+    // already shown in the conversation
+  } finally {
+    if (state.view === "text") els.input.focus();
+  }
+}
+
+/** A Yes / No answer on a ticket confirmation card: in voice mode it goes through the voice loop. */
+function answerFromCard(answer) {
+  if (state.view === "voice" && conversation.active && conversation.sendText(answer)) return;
+  submitMessage(answer);
+}
+
+function dictationActive() {
+  return state.dictation.phase !== "idle";
+}
+
+// One place decides what is clickable in text chat: nothing can be sent while a reply is pending
+// or the microphone is in use.
 function refreshControls() {
-  const locked = state.busy || voiceActive();
+  const locked = state.busy || dictationActive();
   els.send.disabled = locked;
   els.input.disabled = state.busy;
   els.chips.forEach((chip) => { chip.disabled = locked; });
   els.clear.disabled = state.busy; // clearing mid-reply would drop the answer that is on its way
+  els.voiceModeButton.disabled = state.busy || dictationActive();
   updateMicButton();
   updateConfirmButtons();
 }
@@ -265,20 +422,20 @@ function setBusy(busy) {
   state.busy = busy;
   state.activityText = PROCESSING_TEXT;
   els.log.setAttribute("aria-busy", String(busy));
-  if (busy) els.log.scrollTop = els.log.scrollHeight;
+  if (busy) scrollLog();
   updateActivity();
   refreshControls();
 }
 
-// The activity bar says what is happening right now: working on an answer (with the tool the
+// The activity bar (text chat) says what is happening right now: Mira thinking (with the tool the
 // server reports), or reading an answer aloud (with a Stop button). Hidden when idle.
 function updateActivity() {
-  const speaking = !state.busy && state.speech.item !== null;
+  const speaking = !state.busy && state.speech.item !== null && state.view === "text";
   const kind = state.busy ? "working" : speaking ? "speaking" : null;
   els.activity.hidden = !kind;
   if (!kind) return;
   els.activity.className = `activity activity--${kind}`;
-  els.activityText.textContent = kind === "working" ? state.activityText : "Speaking the answer…";
+  els.activityText.textContent = kind === "working" ? state.activityText : "Mira is reading the answer aloud…";
   els.activityStop.hidden = kind !== "speaking";
 }
 
@@ -297,8 +454,6 @@ function autoGrow() {
   els.input.style.height = "auto";
   els.input.style.height = `${Math.min(els.input.scrollHeight, 160)}px`;
 }
-
-// ---------- actions ----------
 
 async function refreshHealth() {
   try {
@@ -320,41 +475,15 @@ async function refreshHealth() {
     setStatus("offline", "Server offline");
   }
   updateMicButton();
-}
-
-async function submitMessage(rawText, inputMode = "text") {
-  const text = rawText.trim();
-  if (state.busy || voiceActive() || !text) return; // ignore empty input, double submissions, and sends mid-recording
-  if (text.length > state.maxChars) {
-    addMessage("system", `Your message is too long. Please keep it under ${state.maxChars} characters.`);
-    return;
-  }
-
-  stopSpeaking(); // a new question makes the previous answer's audio irrelevant
-  addMessage("user", text);
-  els.input.value = "";
-  state.inputMode = "text";
-  hideVoicePanel();
-  autoGrow();
-  setBusy(true);
-
-  try {
-    const data = await sendChat(state.sessionId, text, inputMode, { onTool: showToolActivity });
-    showResult(data);
-  } catch (err) {
-    addMessage("system", err.message || "Something went wrong. Please try again.");
-    if (err.code === "network_error" || err.code === "timeout") refreshHealth();
-  } finally {
-    setBusy(false);
-    els.input.focus();
-  }
+  updateVoiceAvailability();
 }
 
 function clearConversation() {
   if (state.busy) return;
-  if (voiceActive()) cancelVoice();
+  if (dictationActive()) cancelDictation();
   const hasMessages = state.history.some((m) => m.role === "user");
   if (hasMessages && !window.confirm("Clear this conversation?")) return;
+  if (conversation.active) conversation.end();
   stopSpeaking();
 
   // Tell the server to forget the old conversation (best effort), then start a fresh session id.
@@ -364,21 +493,345 @@ function clearConversation() {
   storageSet(STORAGE_KEYS.session, state.sessionId);
   saveHistory();
   renderAll();
-  els.input.focus();
+  if (state.view === "text") els.input.focus();
 }
 
-// ---------- voice input ----------
+// ---------- views ----------
 
-function currentEngine() {
+function setView(view, { focus = true } = {}) {
+  if (state.view === view) return;
+  state.view = view;
+  document.body.dataset.view = view;
+  els.welcomeView.hidden = view !== "welcome";
+  els.voiceView.hidden = view !== "voice";
+  els.chatView.hidden = view !== "text";
+  storageSet(STORAGE_KEYS.view, view);
+
+  if (view !== "welcome" && state.welcome.playing) stopSpeaking();
+  if (view !== "voice" && conversation.active) conversation.end();
+  if (view !== "text" && dictationActive()) cancelDictation();
+  if (view !== "text") stopTextSpeech();
+
+  // One conversation log, shown wherever the conversation is.
+  if (view === "voice") els.transcriptPanel.append(els.log);
+  else if (els.log.parentElement !== els.chatPanel) els.chatPanel.prepend(els.log);
+  scrollLog();
+  updateActivity();
+  renderVoice(conversation.snapshot());
+
+  if (!focus) return;
+  if (view === "text") els.input.focus();
+  else if (view === "voice") els.voiceOrb.focus();
+  else els.startVoice.focus();
+}
+
+function stopTextSpeech() {
+  if (state.speech.item) stopSpeaking();
+}
+
+// ---------- welcome ----------
+
+function showWelcomeNote(text, { speaking = false, action = null } = {}) {
+  els.welcomeNote.replaceChildren();
+  if (!text) {
+    els.welcomeNote.hidden = true;
+    return;
+  }
+  els.welcomeNote.hidden = false;
+  els.welcomeNote.classList.toggle("welcome-note--speaking", speaking);
+  els.welcomeNote.append(text);
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-ghost btn-small";
+    button.textContent = action.label;
+    button.addEventListener("click", action.onClick);
+    els.welcomeNote.append(button);
+  }
+}
+
+/**
+ * Mira says her welcome on the welcome screen. On page load browsers usually block audio until the
+ * student interacts with the page; that is detected (error or no start within a moment) and the
+ * main button becomes "Start conversation", which plays the welcome after the click. The screen
+ * never sits silent without saying why.
+ */
+async function playWelcome({ fromGesture = false } = {}) {
+  if (!ttsSupported || state.welcome.playing || state.view !== "welcome") return;
+  state.welcome.playing = true;
+  els.welcomeOrb.dataset.state = "greeting";
+  showWelcomeNote("Mira is speaking…", {
+    speaking: true,
+    action: { label: "Stop", onClick: () => stopSpeaking() },
+  });
+  try {
+    const outcome = await speak({
+      id: "welcome",
+      text: WELCOME_TEXT,
+      language: "en",
+      rate: SPEEDS[state.speech.speed] || SPEEDS.normal,
+      startTimeoutMs: fromGesture ? undefined : WELCOME_AUTOPLAY_TIMEOUT_MS,
+      onBoundary: pulseOrb,
+    });
+    markWelcomeHeard();
+    if (outcome.status !== "empty") showWelcomeNote("");
+  } catch (err) {
+    if (!fromGesture && (err.code === "not-allowed" || err.code === "not-started")) {
+      welcomeBlocked();
+    } else {
+      showWelcomeNote(err.message);
+    }
+  } finally {
+    state.welcome.playing = false;
+    els.welcomeOrb.dataset.state = "idle";
+    els.welcomeOrb.style.setProperty("--level", "0");
+    // A problem found while she was speaking (e.g. the microphone is blocked) is shown now, and it
+    // matters more than the autoplay note: voice can't work until it is fixed.
+    updateVoiceAvailability();
+  }
+}
+
+function welcomeBlocked() {
+  state.welcome.blocked = true;
+  els.startVoiceLabel.textContent = "Start conversation";
+  showWelcomeNote("Your browser needs a tap before Mira can speak. Press Start conversation to hear her and begin talking.");
+}
+
+function markWelcomeHeard() {
+  state.welcome.heard = true;
+  storageSet(STORAGE_KEYS.welcomed, "yes");
+}
+
+function startFromWelcome() {
+  if (!voiceAvailable()) return;
+  // Mira greets out loud in voice mode if the welcome hasn't been heard yet (e.g. autoplay was blocked).
+  const greet = !state.welcome.heard && ttsSupported;
+  if (state.welcome.playing) {
+    stopSpeaking();
+    markWelcomeHeard(); // they heard (part of) it and want to talk now
+  }
+  startVoiceMode({ greeting: greet ? WELCOME_TEXT : null });
+  if (greet) markWelcomeHeard();
+}
+
+// ---------- voice mode ----------
+
+function voiceEngine() {
   return chooseEngine(state.stt);
 }
 
+function voiceAvailable() {
+  return window.isSecureContext && voiceEngine() !== null;
+}
+
+function voiceUnavailableReason() {
+  if (!window.isSecureContext) return "Voice needs https:// or http://localhost.";
+  return "Voice conversation needs speech recognition, which this browser doesn't have. Please use Chrome or Edge, or continue with text chat.";
+}
+
+const MIC_BLOCKED_TEXT =
+  "Microphone access is blocked for this site, so Mira can't hear you. Allow it from the icon in the " +
+  "address bar (then reload), or continue with text chat.";
+
+function updateVoiceAvailability() {
+  const available = voiceAvailable();
+  els.startVoice.disabled = !available;
+  els.startVoice.title = available ? "" : voiceUnavailableReason();
+  els.voiceModeButton.hidden = !available;
+  const problem = !available ? voiceUnavailableReason() : state.micBlocked ? MIC_BLOCKED_TEXT : null;
+  if (problem && state.view === "welcome" && !state.welcome.playing) {
+    showWelcomeNote(problem);
+    state.welcome.unavailableShown = true;
+  } else if (!problem && state.welcome.unavailableShown) {
+    showWelcomeNote(""); // e.g. permission granted, or the server offers Whisper recognition
+    state.welcome.unavailableShown = false;
+  }
+}
+
+function startVoiceMode({ greeting = null } = {}) {
+  setView("voice");
+  if (!voiceAvailable()) {
+    renderVoice({ ...conversation.snapshot(), phase: "error", notice: { kind: "error", text: voiceUnavailableReason(), action: "text" } });
+    return;
+  }
+  stopSpeaking();
+  conversation.start({ greeting });
+}
+
+function recognitionLanguage() {
+  return resolveRecognitionLanguage({
+    override: state.speechLang,
+    conversationLanguage: conversationLanguage(),
+    engine: voiceEngine(),
+  });
+}
+
+/** The conversation loop's send(): the same runTurn() as text chat, marked as spoken. */
+async function sendVoiceTurn(text, { typed = false } = {}) {
+  const clipped = text.length > state.maxChars ? text.slice(0, state.maxChars) : text;
+  // A Yes / No button pressed during voice mode was typed, not spoken.
+  const { data, item } = await runTurn(clipped, typed ? "text" : "voice", {
+    onTool: (tool) => conversation.setDetail(TOOL_STATUS[tool] || "Working on it…"),
+  });
+  return { reply: data.reply, speechText: data.speech_text || "", language: data.language, meta: { item } };
+}
+
+/** The conversation loop's speak(): Mira's voice, with the reply highlighted in the transcript. */
+async function speakVoiceTurn({ text, language, meta, onStart }) {
+  const item = meta?.item || null;
+  if (item) setSpeaking(item, true);
+  try {
+    return await speak({
+      id: item || "voice",
+      text,
+      language,
+      rate: SPEEDS[state.speech.speed] || SPEEDS.normal,
+      onStart,
+      onBoundary: pulseOrb,
+    });
+  } finally {
+    if (item) setSpeaking(item, false);
+  }
+}
+
+async function openVoiceMonitor() {
+  if (!monitorAllowed()) return null;
+  return openMicMonitor({ onLevel: setMicLevel });
+}
+
+const conversation = new VoiceConversation({
+  listen: (options) => listen({
+    engine: voiceEngine(),
+    maxSeconds: state.maxRecordingSeconds,
+    ...CONVERSATION_TIMING,
+    ...options,
+  }),
+  speak: speakVoiceTurn,
+  stopSpeaking,
+  send: sendVoiceTurn,
+  recognitionLanguage,
+  openMonitor: openVoiceMonitor,
+  interruptByVoice: () => state.voiceInterrupt,
+  canListen: () => !document.hidden,
+  onChange: renderVoice,
+});
+
+// Never leave an open microphone on a page nobody is looking at.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && conversation.active) conversation.pauseForBackground();
+});
+
+/**
+ * Microphone permission, checked without asking (Permissions API, where the browser has it), so a
+ * blocked microphone is explained before the student starts talking, not after.
+ */
+async function watchMicPermission() {
+  try {
+    const status = await navigator.permissions.query({ name: "microphone" });
+    const apply = () => {
+      state.micBlocked = status.state === "denied";
+      updateVoiceAvailability();
+    };
+    apply();
+    status.addEventListener?.("change", apply);
+  } catch {
+    // Not supported (e.g. some Firefox/Safari versions): the browser will ask when voice starts.
+  }
+}
+
+// The orb follows the real microphone level while listening, and pulses on Mira's words while speaking.
+function setMicLevel(level) {
+  const phase = conversation.snapshot().phase;
+  if (phase !== "listening" && phase !== "hearing") return;
+  state.voice.level = state.voice.level * 0.6 + level * 0.4;
+  els.voiceOrb.style.setProperty("--level", state.voice.level.toFixed(3));
+}
+
+function pulseOrb() {
+  const orb = state.view === "welcome" ? els.welcomeOrb : els.voiceOrb;
+  orb.style.setProperty("--level", "0.55");
+  clearTimeout(state.voice.levelTimer);
+  state.voice.levelTimer = setTimeout(() => orb.style.setProperty("--level", "0"), 140);
+}
+
+function renderVoice(snapshot) {
+  const { phase, caption, captionRole, detail, notice, micMuted, speakerMuted } = snapshot;
+  els.voiceOrb.dataset.state = phase;
+  els.voiceOrb.setAttribute("aria-label", ORB_LABELS[phase] || "Start talking");
+  // aria-disabled rather than disabled: a disabled button would drop keyboard focus mid-conversation.
+  els.voiceOrb.setAttribute("aria-disabled", String(phase === "thinking" || phase === "starting"));
+  if (phase !== "listening" && phase !== "hearing" && phase !== "speaking" && phase !== "greeting") {
+    els.voiceOrb.style.setProperty("--level", "0");
+  }
+
+  let status = VOICE_STATUS[phase] || "";
+  if (phase === "thinking" && detail) status = detail;
+  if (phase === "speaking" || phase === "greeting") status += " · tap the circle to interrupt";
+  if (phase === "listening") status = recognitionHint();
+  els.voiceStatus.textContent = status;
+
+  els.voiceCaption.textContent = caption || "";
+  const captionLang = captionRole === "assistant" ? HTML_LANG[conversationLanguage()] : null;
+  if (captionLang) els.voiceCaption.lang = captionLang;
+  else els.voiceCaption.removeAttribute("lang");
+  els.voiceCaption.classList.toggle("voice-caption--user", captionRole === "user");
+
+  els.voiceNotice.hidden = !notice;
+  if (notice) {
+    els.voiceNotice.classList.toggle("voice-notice--error", notice.kind === "error");
+    els.voiceNoticeText.textContent = notice.text;
+    const action = notice.action === "text" ? "Switch to text chat" : phase === "paused" ? "Try again" : null;
+    els.voiceNoticeAction.hidden = !action;
+    els.voiceNoticeAction.textContent = action || "";
+    els.voiceNoticeAction.dataset.action = notice.action === "text" ? "text" : "resume";
+  }
+
+  // The label says what a press will do, so no aria-pressed as well ("Unmute mic, pressed" is confusing).
+  els.vcMic.dataset.active = String(micMuted);
+  els.vcMic.querySelector(".control-label").textContent = micMuted ? "Unmute mic" : "Mute mic";
+  els.vcSpeaker.dataset.active = String(speakerMuted);
+  els.vcSpeaker.querySelector(".control-label").textContent = speakerMuted ? "Unmute Mira" : "Mute Mira";
+  els.vcSpeaker.disabled = !ttsSupported;
+  els.vcEnd.disabled = phase === "off";
+}
+
+function recognitionHint() {
+  if (state.speechLang !== "auto") return `Listening… (${VOICE_LANGUAGES[state.speechLang].label})`;
+  return "Listening… speak in English, हिन्दी or Hinglish";
+}
+
+function onOrbClick() {
+  const { phase } = conversation.snapshot();
+  if (phase === "off" || phase === "error") {
+    if (phase === "error") conversation.end();
+    startVoiceMode();
+  } else if (phase === "speaking" || phase === "greeting") conversation.interrupt();
+  else if (phase === "listening" || phase === "hearing") conversation.finishTurn();
+  else if (phase === "paused") conversation.resume();
+  else if (phase === "muted") conversation.setMicMuted(false);
+}
+
+function onNoticeAction() {
+  if (els.voiceNoticeAction.dataset.action === "text") setView("text");
+  else conversation.resume();
+}
+
+function toggleTranscript() {
+  const open = !els.voiceView.classList.contains("voice-view--transcript-open");
+  els.voiceView.classList.toggle("voice-view--transcript-open", open);
+  els.vcTranscript.setAttribute("aria-expanded", String(open));
+  els.vcTranscript.textContent = open ? "Hide transcript" : "Show transcript";
+  if (open) scrollLog();
+}
+
+// ---------- dictation (text chat: speak into the message box, check, then send) ----------
+
 function updateMicButton() {
-  const engine = currentEngine();
-  const listening = state.voice.phase === "listening";
+  const engine = voiceEngine();
+  const listening = state.dictation.phase === "listening";
   els.mic.classList.toggle("mic-btn--active", listening);
-  els.mic.setAttribute("aria-pressed", String(listening));
-  els.mic.setAttribute("aria-label", listening ? "Stop voice input" : "Start voice input");
+  els.mic.dataset.active = String(listening);
+  els.mic.setAttribute("aria-label", listening ? "Stop dictation" : "Dictate a message");
 
   if (!window.isSecureContext) {
     els.mic.disabled = true;
@@ -387,12 +840,12 @@ function updateMicButton() {
     els.mic.disabled = true;
     els.mic.title = "Voice input isn't supported in this browser. Please use Chrome or Edge, or type.";
   } else {
-    els.mic.disabled = state.busy || state.voice.phase === "processing";
-    els.mic.title = listening ? "Stop and keep what you said" : "Speak your question";
+    els.mic.disabled = state.busy || state.dictation.phase === "processing";
+    els.mic.title = listening ? "Stop and keep what you said" : "Dictate into the message box (check it, then send)";
   }
 }
 
-function showVoicePanel({ kind, stateText, transcript = "" }) {
+function showDictationPanel({ kind, stateText, transcript = "" }) {
   els.voicePanel.hidden = false;
   els.voicePanel.className = `voice-panel voice-panel--${kind}`; // listening | processing | info | warning | error
   els.voiceState.textContent = stateText;
@@ -402,24 +855,22 @@ function showVoicePanel({ kind, stateText, transcript = "" }) {
   els.voiceCancel.textContent = kind === "listening" || kind === "processing" ? "Cancel" : "Close";
 }
 
-function hideVoicePanel() {
+function hideDictationPanel() {
   els.voicePanel.hidden = true;
 }
 
-async function startVoice() {
-  const engine = currentEngine();
-  if (!engine || state.busy || voiceActive()) return;
+async function startDictation() {
+  const engine = voiceEngine();
+  if (!engine || state.busy || dictationActive()) return;
   stopSpeaking(); // otherwise the microphone would hear the answer being read out
-  const language = els.voiceLang.value;
-  const label = VOICE_LANGUAGES[language]?.label || "English";
 
-  state.voice = { phase: "listening", session: null, cancelled: false };
+  state.dictation = { phase: "listening", session: null, cancelled: false };
   refreshControls();
-  showVoicePanel({ kind: "listening", stateText: `Listening… speak in ${label}. I'll stop when you pause.` });
+  showDictationPanel({ kind: "listening", stateText: "Listening… I'll stop when you pause." });
 
   const session = listen({
     engine,
-    language,
+    language: recognitionLanguage(),
     maxSeconds: state.maxRecordingSeconds,
     onInterim: (text) => {
       els.voiceTranscript.hidden = !text;
@@ -427,28 +878,28 @@ async function startVoice() {
     },
     onSpeech: () => els.voicePanel.classList.add("voice-panel--hearing"),
     onProcessing: () => {
-      state.voice.phase = "processing";
+      state.dictation.phase = "processing";
       refreshControls();
-      showVoicePanel({ kind: "processing", stateText: "Transcribing what you said…" });
+      showDictationPanel({ kind: "processing", stateText: "Transcribing what you said…" });
     },
   });
-  state.voice.session = session;
+  state.dictation.session = session;
 
   try {
     const result = await session.result;
-    if (!state.voice.cancelled) useTranscript(result);
+    if (!state.dictation.cancelled) useTranscript(result);
   } catch (err) {
-    if (err.code === "aborted" || state.voice.cancelled) hideVoicePanel();
-    else showVoicePanel({ kind: "error", stateText: err.message });
+    if (err.code === "aborted" || state.dictation.cancelled) hideDictationPanel();
+    else showDictationPanel({ kind: "error", stateText: err.message });
   } finally {
-    state.voice = { phase: "idle", session: null, cancelled: false };
+    state.dictation = { phase: "idle", session: null, cancelled: false };
     refreshControls();
   }
 }
 
 function useTranscript({ text, confidence, warning }) {
   if (confidence === "none" || !text) {
-    showVoicePanel({ kind: "warning", stateText: warning || "I didn't hear anything. Please try again, or type your question." });
+    showDictationPanel({ kind: "warning", stateText: warning || "I didn't hear anything. Please try again, or type your question." });
     return;
   }
   const existing = els.input.value.trim();
@@ -465,30 +916,30 @@ function useTranscript({ text, confidence, warning }) {
   els.input.setSelectionRange(combined.length, combined.length);
 
   if (confidence === "low") {
-    showVoicePanel({ kind: "warning", stateText: warning || "I may not have heard that correctly. Please check the text, edit it, or try again." });
+    showDictationPanel({ kind: "warning", stateText: warning || "I may not have heard that correctly. Please check the text, edit it, or try again." });
   } else {
-    showVoicePanel({ kind: "info", stateText: note || "Check the text in the message box, edit it if needed, then press Send." });
+    showDictationPanel({ kind: "info", stateText: note || "Check the text in the message box, edit it if needed, then press Send." });
   }
 }
 
-function stopVoice() {
-  state.voice.session?.stop();
+function stopDictation() {
+  state.dictation.session?.stop();
 }
 
-function cancelVoice() {
-  if (!voiceActive()) return;
-  state.voice.cancelled = true;
-  state.voice.session?.cancel();
-  hideVoicePanel();
+function cancelDictation() {
+  if (!dictationActive()) return;
+  state.dictation.cancelled = true;
+  state.dictation.session?.cancel();
+  hideDictationPanel();
 }
 
-// ---------- spoken replies ----------
+// ---------- spoken replies in text chat ----------
 
 function speakButton(item, message) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "speak-btn";
-  button.setAttribute("aria-pressed", "false");
+  button.dataset.active = "false";
   button.title = "Read this answer aloud";
   button.innerHTML =
     '<svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14"><path d="M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -506,7 +957,7 @@ function setSpeaking(item, speaking) {
   item.classList.toggle("msg--speaking", speaking);
   const button = item.querySelector(".speak-btn");
   if (!button) return;
-  button.setAttribute("aria-pressed", String(speaking));
+  button.dataset.active = String(speaking);
   button.querySelector("span").textContent = speaking ? "Stop" : "Listen";
   button.title = speaking ? "Stop reading this answer" : "Read this answer aloud";
 }
@@ -524,6 +975,7 @@ function showSpeechNote(item, text) {
 
 function speakMessage(item, message, { auto = false } = {}) {
   if (!ttsSupported || !item || !message.speech) return;
+  if (conversation.active) return; // voice mode owns the speaker
   if (state.speech.item && state.speech.item !== item) setSpeaking(state.speech.item, false);
   state.speech.item = item;
   item.querySelector(".msg-note")?.remove();
@@ -546,22 +998,45 @@ function speakMessage(item, message, { auto = false } = {}) {
     });
 }
 
-function updateSpeakToggle() {
-  const on = ttsSupported && state.speech.enabled;
-  els.speakToggle.disabled = !ttsSupported;
-  els.speakToggle.setAttribute("aria-pressed", String(on));
-  els.speakToggleLabel.textContent = on ? "Voice replies on" : "Voice replies off";
-  els.speakToggle.title = !ttsSupported
-    ? "This browser can't read answers aloud. Answers are still shown as text."
-    : on ? "Answers are read aloud. Click to turn this off." : "Click to have answers read aloud.";
-  els.speechSpeed.disabled = !ttsSupported;
+// ---------- settings ----------
+
+function openSettings(open) {
+  els.settingsPanel.hidden = !open;
+  els.settingsButton.setAttribute("aria-expanded", String(open));
+  if (open) els.speechLang.focus();
 }
 
-function toggleSpokenReplies() {
-  state.speech.enabled = !state.speech.enabled;
-  prefSet(STORAGE_KEYS.speakReplies, state.speech.enabled ? "on" : "off");
-  if (!state.speech.enabled) stopSpeaking();
-  updateSpeakToggle();
+function initSettings() {
+  els.speechLang.value = state.speechLang;
+  els.speechSpeed.value = state.speech.speed;
+  els.speakReplies.checked = state.speech.enabled && ttsSupported;
+  els.speakReplies.disabled = !ttsSupported;
+  els.voiceInterrupt.checked = state.voiceInterrupt;
+  els.speechSpeed.disabled = !ttsSupported;
+  if (!ttsSupported) els.speakReplies.closest("label").title = "This browser can't read answers aloud.";
+
+  els.settingsButton.addEventListener("click", () => openSettings(els.settingsPanel.hidden));
+  document.addEventListener("click", (event) => {
+    if (!els.settingsPanel.hidden && !event.target.closest(".settings")) openSettings(false);
+  });
+  els.speechLang.addEventListener("change", () => {
+    state.speechLang = els.speechLang.value;
+    prefSet(STORAGE_KEYS.speechLang, state.speechLang);
+    renderVoice(conversation.snapshot());
+  });
+  els.speechSpeed.addEventListener("change", () => {
+    state.speech.speed = els.speechSpeed.value;
+    prefSet(STORAGE_KEYS.speechSpeed, state.speech.speed);
+  });
+  els.speakReplies.addEventListener("change", () => {
+    state.speech.enabled = els.speakReplies.checked;
+    prefSet(STORAGE_KEYS.speakReplies, state.speech.enabled ? "on" : "off");
+    if (!state.speech.enabled) stopTextSpeech();
+  });
+  els.voiceInterrupt.addEventListener("change", () => {
+    state.voiceInterrupt = els.voiceInterrupt.checked;
+    prefSet(STORAGE_KEYS.voiceInterrupt, state.voiceInterrupt ? "on" : "off");
+  });
 }
 
 // ---------- ticket status lookup (direct, no AI) ----------
@@ -615,58 +1090,93 @@ async function lookupTicket(event) {
 
 // ---------- wiring ----------
 
+// Welcome
+els.welcomeText.textContent = WELCOME_TEXT;
+els.startVoice.addEventListener("click", startFromWelcome);
+els.startText.addEventListener("click", () => setView("text"));
+// "Start audio playback after the user's first interaction": a tap anywhere else on the welcome
+// screen plays the blocked welcome.
+els.welcomeView.addEventListener("click", (event) => {
+  if (state.welcome.blocked && !state.welcome.heard && !event.target.closest("button")) {
+    state.welcome.blocked = false;
+    playWelcome({ fromGesture: true });
+  }
+});
+
+// Voice
+els.voiceOrb.addEventListener("click", onOrbClick);
+els.vcMic.addEventListener("click", () => {
+  const muted = !conversation.snapshot().micMuted;
+  conversation.setMicMuted(muted);
+  if (!muted && !conversation.active) startVoiceMode();
+});
+els.vcSpeaker.addEventListener("click", () => conversation.setSpeakerMuted(!conversation.snapshot().speakerMuted));
+els.vcText.addEventListener("click", () => setView("text"));
+els.vcEnd.addEventListener("click", () => conversation.end());
+els.vcTranscript.addEventListener("click", toggleTranscript);
+els.voiceNoticeAction.addEventListener("click", onNoticeAction);
+
+// Text chat
 els.form.addEventListener("submit", (event) => {
   event.preventDefault();
   submitMessage(els.input.value, state.inputMode);
 });
-
 els.input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     submitMessage(els.input.value, state.inputMode);
   }
 });
-
 els.input.addEventListener("input", () => {
   autoGrow();
   if (!els.input.value.trim()) state.inputMode = "text"; // the transcript was deleted: it's typed text now
 });
-
+els.voiceModeButton.addEventListener("click", () => startVoiceMode());
 els.mic.addEventListener("click", () => {
-  if (state.voice.phase === "listening") stopVoice();
-  else startVoice();
+  if (state.dictation.phase === "listening") stopDictation();
+  else startDictation();
 });
-els.voiceStop.addEventListener("click", stopVoice);
-els.voiceCancel.addEventListener("click", () => (voiceActive() ? cancelVoice() : hideVoicePanel()));
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  if (voiceActive()) cancelVoice();
-  else if (isSpeaking()) stopSpeaking();
-});
-els.voiceLang.value = VOICE_LANGUAGES[prefGet(STORAGE_KEYS.voiceLang)] ? prefGet(STORAGE_KEYS.voiceLang) : "en";
-els.voiceLang.addEventListener("change", () => prefSet(STORAGE_KEYS.voiceLang, els.voiceLang.value));
-state.speech.enabled = prefGet(STORAGE_KEYS.speakReplies) !== "off";
-state.speech.speed = SPEEDS[prefGet(STORAGE_KEYS.speechSpeed)] ? prefGet(STORAGE_KEYS.speechSpeed) : "normal";
-els.speechSpeed.value = state.speech.speed;
-els.speechSpeed.addEventListener("change", () => {
-  state.speech.speed = els.speechSpeed.value;
-  prefSet(STORAGE_KEYS.speechSpeed, state.speech.speed);
-});
-els.speakToggle.addEventListener("click", toggleSpokenReplies);
+els.voiceStop.addEventListener("click", stopDictation);
+els.voiceCancel.addEventListener("click", () => (dictationActive() ? cancelDictation() : hideDictationPanel()));
 els.activityStop.addEventListener("click", stopSpeaking);
 els.lookupForm.addEventListener("submit", lookupTicket);
 els.lookupChip.addEventListener("click", openLookup);
-els.clear.addEventListener("click", clearConversation);
 els.chips.forEach((chip) => {
   chip.addEventListener("click", () => submitMessage(chip.dataset.example || chip.textContent));
 });
 
+// Shared
+els.clear.addEventListener("click", clearConversation);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (!els.settingsPanel.hidden) {
+    openSettings(false);
+    els.settingsButton.focus();
+  } else if (state.view === "voice") {
+    conversation.interrupt();
+  } else if (dictationActive()) {
+    cancelDictation();
+  } else if (isSpeaking()) {
+    stopSpeaking();
+  }
+});
+
 // The full placeholder doesn't fit a phone's one-line message box.
-if (window.matchMedia("(max-width: 560px)").matches) els.input.placeholder = "Type or tap the mic…";
+if (window.matchMedia("(max-width: 560px)").matches) els.input.placeholder = "Message Mira…";
 
 loadState();
+watchMicPermission();
+initSettings();
 renderAll();
 updateMicButton();
-updateSpeakToggle();
+updateVoiceAvailability();
+renderVoice(conversation.snapshot());
+
+// Start where the student was in this tab; a new visit starts with Mira's welcome.
+const savedView = storageGet(STORAGE_KEYS.view);
+const hasConversation = state.history.some((m) => m.role === "user");
+setView(savedView === "voice" || savedView === "text" ? savedView : hasConversation ? "text" : "welcome", { focus: false });
+if (state.view === "welcome" && !state.welcome.heard) playWelcome();
+
 refreshHealth();
 setInterval(refreshHealth, HEALTH_INTERVAL_MS);

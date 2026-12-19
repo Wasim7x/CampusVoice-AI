@@ -60,3 +60,5 @@ expected to see.
 - Errors or odd replies (paste the exact text if you can):
 - Ticket IDs created:
 - Anything that worked differently by voice than by typing:
+- Voice conversation: did the turn end at the right moment, did interrupting Mira work, and were
+  speakers or headphones used?

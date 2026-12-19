@@ -2,33 +2,64 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CampusConnect · AI Campus Helpdesk</title>
-  <meta name="description" content="CampusConnect: a multilingual AI campus helpdesk for placement questions and student support." />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Mira · CampusConnect AI Assistant</title>
+  <meta name="description" content="Mira, the CampusConnect AI assistant: talk or type in English, Hindi or Hinglish about placements, eligibility and support tickets." />
+  <meta name="theme-color" content="#4338ca" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/css/style.css" />
   <script type="module" src="/static/js/app.js"></script>
 </head>
-<body>
+<!-- data-view (welcome | voice | text) is set by app.js and drives which view is shown. -->
+<body data-view="welcome">
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="/static/favicon.svg" alt="" width="40" height="40" />
+        <img class="brand-mark" src="/static/favicon.svg" alt="" width="36" height="36" />
         <div class="brand-text">
-          <h1 class="brand-name">CampusConnect</h1>
-          <p class="brand-tagline">AI campus helpdesk · English · हिन्दी · Hinglish</p>
+          <h1 class="brand-name">Mira</h1>
+          <p class="brand-tagline"><span class="tagline-product">CampusConnect AI assistant · </span>English · <span lang="hi">हिन्दी</span> · Hinglish</p>
         </div>
       </div>
       <div class="topbar-actions">
         <span id="status-pill" class="status-pill status-pill--checking" role="status">
           <span class="status-label">Checking…</span><span class="status-detail"></span>
         </span>
-        <button id="speak-toggle" class="btn btn-ghost speak-toggle" type="button" aria-pressed="false"
-                aria-label="Voice replies" title="Checking voice support…" disabled>
-          <svg class="icon-on" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <svg class="icon-off" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M11 5 6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span id="speak-toggle-label">Voice replies off</span>
-        </button>
+        <div class="settings">
+          <button id="settings-btn" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="settings-panel"
+                  title="Voice and speech settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="17" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+            <span>Settings</span>
+          </button>
+          <div id="settings-panel" class="settings-panel" role="group" aria-label="Voice and speech settings" hidden>
+            <label class="setting">
+              <span class="setting-label">Speech recognition language</span>
+              <select id="speech-lang">
+                <option value="auto">Auto-detect (recommended)</option>
+                <option value="en">English only</option>
+                <option value="hi" lang="hi">हिन्दी only</option>
+                <option value="hinglish">Hinglish only</option>
+              </select>
+              <span class="setting-hint">Optional. Mira always replies in the language you use; choose a fixed language only if your speech is often misheard.</span>
+            </label>
+            <label class="setting">
+              <span class="setting-label">Mira's speaking speed</span>
+              <select id="speech-speed">
+                <option value="slow">Slow</option>
+                <option value="normal" selected>Normal</option>
+                <option value="fast">Fast</option>
+              </select>
+            </label>
+            <label class="setting setting--check">
+              <input id="speak-replies" type="checkbox" />
+              <span>Read replies aloud in text chat</span>
+            </label>
+            <label class="setting setting--check">
+              <input id="voice-interrupt" type="checkbox" checked />
+              <span>Interrupt Mira by speaking <small>(works best with headphones)</small></span>
+            </label>
+          </div>
+        </div>
         <button id="clear-btn" class="btn btn-ghost" type="button" title="Clear this conversation">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Clear chat</span>
@@ -36,8 +67,82 @@
       </div>
     </header>
 
-    <div class="layout">
-      <main class="chat-panel" aria-label="Conversation">
+    <!-- 1. Welcome: Mira introduces herself; the student picks voice or text. -->
+    <main id="welcome-view" class="welcome" aria-labelledby="welcome-title">
+      <div class="welcome-card">
+        <div id="welcome-orb" class="orb orb--large" data-state="idle" aria-hidden="true">
+          <span class="orb-ring"></span><span class="orb-ring"></span><span class="orb-core"></span>
+        </div>
+        <p class="welcome-eyebrow">CampusConnect AI assistant</p>
+        <h2 id="welcome-title" class="welcome-title">Hi, I'm Mira</h2>
+        <p id="welcome-text" class="welcome-text"></p>
+        <ul class="welcome-skills" aria-label="What Mira can help with">
+          <li>Placement opportunities</li>
+          <li>Eligibility checks</li>
+          <li>Placement FAQs</li>
+          <li>Support tickets</li>
+        </ul>
+        <div class="welcome-actions">
+          <button id="start-voice" class="btn btn-primary btn-large" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 11a7 7 0 0 1-14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="start-voice-label">Start talking to Mira</span>
+          </button>
+          <button id="start-text" class="btn btn-secondary btn-large" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span>Continue with text chat</span>
+          </button>
+        </div>
+        <p id="welcome-note" class="welcome-note" role="status" aria-live="polite" hidden></p>
+        <p class="welcome-footnote">Talk or type in English, <span lang="hi">हिन्दी</span> or Hinglish: Mira detects your language automatically.
+          Placement records in this demo are sample data, not official college notices.</p>
+      </div>
+    </main>
+
+    <!-- 2. Voice: a hands-free conversation (listen, think, speak, listen again). -->
+    <main id="voice-view" class="voice-view" aria-labelledby="voice-title" hidden>
+      <section class="voice-stage">
+        <h2 id="voice-title" class="visually-hidden">Voice conversation with Mira</h2>
+        <button id="voice-orb" class="orb orb--voice" data-state="idle" type="button" aria-label="Start talking">
+          <span class="orb-ring"></span><span class="orb-ring"></span><span class="orb-core"></span>
+        </button>
+        <p id="voice-status" class="voice-status" role="status" aria-live="polite">Tap the circle to start talking</p>
+        <p id="voice-caption" class="voice-caption"></p>
+        <div id="voice-notice" class="voice-notice" role="alert" hidden>
+          <p id="voice-notice-text" class="voice-notice-text"></p>
+          <button id="voice-notice-action" class="btn btn-small" type="button" hidden></button>
+        </div>
+        <div class="voice-controls" role="toolbar" aria-label="Voice controls">
+          <button id="vc-mic" class="control-btn" type="button" title="Mute your microphone">
+            <svg class="icon-on" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 11a7 7 0 0 1-14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="icon-off" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M15 9.3V6a3 3 0 0 0-5.7-1.3M9 9v3a3 3 0 0 0 5 2.2M19 11a7 7 0 0 1-1.2 3.9M5 11a7 7 0 0 0 10.7 5.9M12 18v3M3 3l18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="control-label">Mute mic</span>
+          </button>
+          <button id="vc-speaker" class="control-btn" type="button" title="Mute Mira's voice (replies stay on screen)">
+            <svg class="icon-on" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M11 5 6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="icon-off" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M11 5 6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="control-label">Mute Mira</span>
+          </button>
+          <button id="vc-text" class="control-btn" type="button" title="Continue this conversation in text chat">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="6" width="19" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span class="control-label">Text chat</span>
+          </button>
+          <button id="vc-end" class="control-btn control-btn--end" type="button" title="End the voice conversation">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            <span class="control-label">End</span>
+          </button>
+        </div>
+        <button id="vc-transcript" class="btn btn-ghost btn-small transcript-toggle" type="button"
+                aria-expanded="false" aria-controls="voice-transcript-panel">Show transcript</button>
+      </section>
+      <section id="voice-transcript-panel" class="voice-transcript-panel" aria-labelledby="transcript-title">
+        <h2 id="transcript-title" class="panel-title">Transcript</h2>
+        <!-- The conversation log (#chat-log) is moved here in voice mode: one history, one rendering. -->
+      </section>
+    </main>
+
+    <!-- 3. Text chat: the same conversation, typed. -->
+    <div id="chat-view" class="layout" hidden>
+      <main class="chat-panel" aria-label="Text chat with Mira">
         <div id="chat-log" class="chat-log" role="log" aria-live="polite" aria-label="Conversation history"></div>
 
         <div id="activity" class="activity" role="status" aria-live="polite" hidden>
@@ -57,48 +162,34 @@
         </div>
 
         <form id="composer" class="composer" autocomplete="off">
-          <button id="mic-btn" class="icon-btn mic-btn" type="button" disabled aria-pressed="false"
-                  aria-label="Start voice input" title="Checking voice support…">
+          <button id="mic-btn" class="icon-btn mic-btn" type="button" disabled
+                  aria-label="Dictate a message" title="Checking voice support…">
             <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zM19 11a7 7 0 0 1-14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
-          <label for="message-input" class="visually-hidden">Type your question</label>
+          <label for="message-input" class="visually-hidden">Type your message to Mira</label>
           <textarea id="message-input" class="message-input" rows="1" maxlength="1000"
-                    placeholder="Ask about placements, eligibility, or raise a support ticket…"></textarea>
+                    placeholder="Message Mira about placements, eligibility or a support ticket…"></textarea>
           <button id="send-btn" class="icon-btn send-btn" type="submit" aria-label="Send message">
             <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M4 12l16-8-6 16-2-7-8-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
           </button>
+          <button id="voice-mode-btn" class="icon-btn voice-mode-btn" type="button" aria-label="Switch to voice conversation"
+                  title="Talk with Mira hands-free">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
         </form>
         <div class="composer-meta">
-          <div class="composer-settings">
-            <label class="meta-select">
-              <span class="label-long">Voice language</span><span class="label-short" aria-hidden="true">Mic</span>
-              <select id="voice-lang" aria-label="Voice input language">
-                <option value="en">English</option>
-                <option value="hi">हिन्दी</option>
-                <option value="hinglish">Hinglish</option>
-              </select>
-            </label>
-            <label class="meta-select">
-              <span class="label-long">Reply speed</span><span class="label-short" aria-hidden="true">Speed</span>
-              <select id="speech-speed" aria-label="Reply speed">
-                <option value="slow">Slow</option>
-                <option value="normal" selected>Normal</option>
-                <option value="fast">Fast</option>
-              </select>
-            </label>
-          </div>
-          <p class="composer-hint">Enter to send · Shift + Enter for a new line</p>
+          <p class="composer-hint">Enter to send · Shift + Enter for a new line · <span class="hint-voice">the wave button starts a voice conversation</span></p>
         </div>
       </main>
 
-      <aside class="side-panel" aria-label="About CampusConnect">
+      <aside class="side-panel" aria-label="About Mira">
         <section class="card card-capabilities">
-          <h2>What I can help with</h2>
+          <h2>What Mira can help with</h2>
           <ul class="capabilities">
             <li>Placement opportunities and eligibility (batch, CGPA, skills)</li>
             <li>Placement FAQs, like documents you may need</li>
             <li>Raising a support ticket and checking its status</li>
-            <li>Speak or type in English, हिन्दी or Hinglish; answers can be read aloud</li>
+            <li>Talk or type in English, <span lang="hi">हिन्दी</span> or Hinglish: the language is detected automatically</li>
           </ul>
           <p class="demo-note"><strong>Demo notice:</strong> placement records in this app are sample data, not real college notices.</p>
         </section>
@@ -106,7 +197,8 @@
           <h2>Try asking</h2>
           <div class="examples">
             <button class="chip" type="button" data-example="Are there any AI internships for the 2027 batch?">AI internships for 2027?</button>
-            <button class="chip" type="button" data-example="Mujhe placement ke liye kaunse documents chahiye?">Placement documents (Hinglish)</button>
+            <button class="chip" type="button" data-example="Mujhe placement registration ka process samjhao.">Registration process (Hinglish)</button>
+            <button class="chip" type="button" lang="hi" data-example="मुझे कैंपस प्लेसमेंट के लिए क्या करना होगा?">प्लेसमेंट की तैयारी (हिन्दी)</button>
             <button class="chip" type="button" data-example="I have an issue with my placement registration. Can you raise a ticket?">Raise a support ticket</button>
             <button id="lookup-chip" class="chip chip--action" type="button" aria-controls="ticket-lookup" aria-expanded="false">Check ticket status</button>
           </div>

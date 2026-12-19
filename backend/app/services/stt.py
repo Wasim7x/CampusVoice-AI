@@ -6,6 +6,9 @@ goes back to the browser, where the student can correct it before sending it to 
 pipeline: there is no separate voice-only AI path.
 
 Language handling (Whisper uses ISO-639-1 codes):
+- Auto (the default for Mira's voice mode) -> no code: Whisper detects the spoken language itself.
+  Whisper sometimes writes Hindi speech in Urdu (Arabic) script, which the student can't check and
+  the language detector can't read, so that one case is transcribed again with "hi" (Devanagari).
 - English -> "en", Hindi -> "hi".
 - Hinglish -> no code (Whisper detects it), plus a Roman-script Hinglish example prompt that nudges
   it towards Roman letters. Forcing "en" on Hindi speech tends to produce an English
@@ -39,7 +42,7 @@ from app.schemas.chat import MAX_MESSAGE_CHARS
 
 logger = logging.getLogger("campusconnect.stt")
 
-VoiceLanguage = Literal["en", "hi", "hinglish"]
+VoiceLanguage = Literal["auto", "en", "hi", "hinglish"]
 Confidence = Literal["high", "low", "none"]
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -61,8 +64,10 @@ AUDIO_TYPES = {
     "audio/flac": "flac",
 }
 
-WHISPER_LANGUAGE: dict[VoiceLanguage, str | None] = {"en": "en", "hi": "hi", "hinglish": None}
+WHISPER_LANGUAGE: dict[VoiceLanguage, str | None] = {"auto": None, "en": "en", "hi": "hi", "hinglish": None}
 WHISPER_PROMPTS: dict[VoiceLanguage, str] = {
+    # Domain words only, no language: the prompt must not push Whisper towards one language or script.
+    "auto": "Campus helpdesk: placements, internships, CGPA, eligibility, the 2027 batch, support ticket.",
     "en": "Campus helpdesk question about placements, internships, CGPA, the 2027 batch or a support ticket.",
     "hi": "कैंपस हेल्पडेस्क: प्लेसमेंट, इंटर्नशिप, CGPA, 2027 बैच या सपोर्ट टिकट के बारे में सवाल।",
     "hinglish": "Mujhe placement ke baare mein jaankari chahiye. 2027 batch ke liye internship hai kya? Ticket bana do.",
@@ -71,6 +76,7 @@ WHISPER_PROMPTS: dict[VoiceLanguage, str] = {
 NO_SPEECH_THRESHOLD = 0.6  # mean no_speech_prob above this: treat as silence
 LOW_LOGPROB_THRESHOLD = -1.0  # mean avg_logprob below this: probably misheard
 HIGH_COMPRESSION_THRESHOLD = 2.4  # repeated text
+_ARABIC_SCRIPT = re.compile(r"[\u0600-\u06FF\u0750-\u077F]")
 KNOWN_SILENCE_PHRASES = {
     "thank you", "thank you for watching", "thanks for watching", "please subscribe", "subscribe",
     "you", "bye", "thank you so much", "subtitles by the amara org community",
@@ -202,7 +208,11 @@ class WhisperSTT:
             form["language"] = WHISPER_LANGUAGE[language]
 
         started = time.perf_counter()
-        data = self._post_with_retry(form, (f"recording.{extension}", audio, content_type))
+        file = (f"recording.{extension}", audio, content_type)
+        data = self._post_with_retry(form, file)
+        if language == "auto" and _ARABIC_SCRIPT.search(data.get("text") or ""):
+            logger.info("STT auto: Hindi/Urdu speech came back in Arabic script; transcribing again as Hindi")
+            data = self._post_with_retry({**form, "language": "hi", "prompt": WHISPER_PROMPTS["hi"]}, file)
         text, confidence, warning = assess(data)
         duration = data.get("duration")
         logger.info(

@@ -57,3 +57,26 @@ def test_app_error_and_unexpected_error_shapes():
         assert response.status_code == 500
         assert response.json()["error"]["code"] == "internal_error"
         assert "hunter2" not in response.text
+
+
+# ---------- Mira (voice-first UI) ----------
+
+def test_index_has_mira_views_and_no_manual_language_dropdown(client):
+    html = client.get("/").text
+    assert "Mira" in html
+    for view_id in ('id="welcome-view"', 'id="voice-view"', 'id="chat-view"'):
+        assert view_id in html
+    # The old required "Voice language" dropdown and header speak toggle were replaced by automatic
+    # detection; only an optional override remains, defaulting to auto-detect.
+    assert 'id="voice-lang"' not in html
+    assert 'id="speak-toggle"' not in html
+    assert '<option value="auto">' in html
+    # One conversation log, shared by text chat and the voice transcript.
+    assert html.count('id="chat-log"') == 1
+
+
+def test_voice_modules_are_served_as_javascript(client):
+    for module in ("conversation.js", "mic-monitor.js", "stt.js", "tts.js"):
+        response = client.get(f"/static/js/{module}")
+        assert response.status_code == 200, module
+        assert "javascript" in response.headers["content-type"], module

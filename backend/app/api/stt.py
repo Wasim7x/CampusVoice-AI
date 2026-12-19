@@ -24,7 +24,10 @@ router = APIRouter(tags=["speech"])
 )
 async def transcribe(
     request: Request,
-    language: Annotated[Literal["en", "hi", "hinglish"], Query(description="Language the student chose to speak in")] = "en",
+    language: Annotated[
+        Literal["auto", "en", "hi", "hinglish"],
+        Query(description="Spoken language, or auto (default) to let Whisper detect it"),
+    ] = "auto",
 ) -> TranscriptResponse:
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type not in AUDIO_TYPES:

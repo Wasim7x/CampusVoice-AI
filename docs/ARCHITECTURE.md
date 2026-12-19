@@ -1,16 +1,22 @@
-# CampusConnect architecture
+# CampusConnect architecture (with Mira, the voice-first assistant)
 
 CampusConnect is one FastAPI app. It serves the page and the API from the same server, keeps
 tickets in SQLite, reads placement data from JSON files, and talks to one LLM provider over HTTP.
 There is one agent loop, one tool registry, no background workers and no other services.
+
+**Mira** is the assistant students meet on the page. She is a voice-first front end, a persona in
+the system prompt and a language detector on the server. She is not a second agent: a spoken
+message and a typed message reach the same agent loop through the same endpoint.
 
 ## Overall architecture
 
 ```mermaid
 flowchart LR
     subgraph Browser["Browser (plain HTML, CSS, JS modules)"]
-        UI["Chat page<br/>app.js, cards.js, format.js"]
-        STT["Speech input<br/>stt.js"]
+        UI["Page controller: welcome, voice, text views<br/>app.js, cards.js, format.js"]
+        VL["Voice loop<br/>conversation.js"]
+        MM["Mic level + interruption<br/>mic-monitor.js (Web Audio)"]
+        STT["Speech recognition<br/>stt.js"]
         TTS["Spoken replies<br/>tts.js (speechSynthesis)"]
     end
 
@@ -32,6 +38,10 @@ flowchart LR
     BSR["Browser speech service<br/>(Chrome or Edge)"]
 
     UI -- "JSON / NDJSON over HTTP" --> API
+    UI <--> VL
+    VL --> STT
+    VL --> TTS
+    VL --> MM
     STT -- "default engine" --> BSR
     STT -- "audio, only in Whisper mode" --> API
     API --> AGENT
@@ -50,8 +60,13 @@ Main points:
 - **The LLM never touches data directly.** It sees the conversation and a list of tool schemas.
   To do anything it must ask for a tool. The registry checks the name and the arguments before any
   code runs.
-- **Voice and text use the same path.** Speech is turned into text in the browser (or by Whisper),
-  the student checks it, and it is sent as a normal chat message with `input_mode: "voice"`.
+- **Voice and text use the same path.** Speech is turned into text in the browser (or by Whisper)
+  and sent as a normal chat message with `input_mode: "voice"`. In a voice conversation it is sent
+  as soon as the student pauses; with dictation in text chat the student checks it in the box
+  first. Either way it reaches the same agent, tools and confirmation guard as typed text.
+- **One conversation, three views.** Welcome, voice and text views share one session id, one
+  history and one chat log element (moved between the text view and the voice transcript), so
+  switching modes never loses context.
 - **Cards come from data, not wording.** The "Ticket created" card, the ticket status card and the
   **Sources** list under an answer are built from tool results the server returns, not from the
   model's text.
@@ -77,7 +92,7 @@ an origin and no CORS setup is needed. All calls go through `frontend/js/api.js`
 | Call | When |
 |---|---|
 | `GET /api/health` | On page load and every 30 seconds: drives the status pill and tells the page which speech engine to use |
-| `POST /api/chat/stream` | Every chat message |
+| `POST /api/chat/stream` | Every chat message, typed or spoken (`input_mode` says which) |
 | `POST /api/stt` | Only in Whisper mode, with the raw recording as the body |
 | `GET /api/tickets/{id}` | The **Check a ticket** form (does not go through the AI) |
 | `DELETE /api/chat/sessions/{id}` | **Clear chat** |
@@ -105,13 +120,14 @@ sequenceDiagram
     G->>L: same messages + tool result
     L-->>G: final text
     G->>G: Check ticket IDs, save the turn to history
-    G-->>B: {"type":"result","data":{reply, speech_text, language, events, pending_ticket}}
+    G-->>B: {"type":"result","data":{reply, speech_text, language, language_reason, events, pending_ticket}}
     A->>A: Unlock the session
-    B->>B: Show text, sources and cards, then speak speech_text
+    B->>B: Show text, sources and cards, then speak speech_text (in voice mode: then listen again)
 ```
 
-- The browser generates a random `session_id` per conversation and keeps it in `localStorage`
-  along with the messages it shows.
+- The browser generates a random `session_id` per conversation and keeps it in `sessionStorage`
+  (per tab) along with the messages it shows and the current view. Preferences from Settings are
+  kept in `localStorage`.
 - **Why NDJSON:** the page can show what is really happening ("Searching placement records…",
   "Creating your support ticket…") while the turn runs. A `tool` line is emitted just before each
   tool runs. The answer text itself arrives in one piece at the end.
@@ -137,10 +153,13 @@ sequenceDiagram
 - **System prompt.** `prompts/system_prompt.md` is filled in each turn by
   `services/prompt_builder.py` with:
   - today's date, used for deadlines;
-  - the reply language, from `services/language.py`, which counts Devanagari letters and checks a
-    Hinglish word list;
+  - Mira's persona, including feminine self-reference in Hindi and Hinglish ("main madad kar
+    sakti hoon");
+  - the reply language and why it was chosen, from `services/language.py` (see
+    [Language detection](#language-detection));
   - the list of available tools, plus the rules in `knowledge_rules.md` and `ticket_rules.md`;
-  - for voice input, a note that the text may contain recognition mistakes.
+  - for voice input, a note that the text may contain recognition mistakes, and that replies
+    should be short and spoken-style, with one question at a time.
 
   The prompt tells the model to answer only from tool results, never to invent companies, CGPA
   cut-offs or deadlines, to label demo data, and to say honestly when something is not available.
@@ -172,6 +191,107 @@ sequenceDiagram
    unchanged and any earlier ticket draft is restored, with one exception: if a ticket was already
    created in this turn, the student gets a short reply built from the database result (with the
    real ticket ID) instead of an error.
+
+## Language detection
+
+`services/language.py` decides the reply language for **every** message before the model is called.
+`analyze_language(text, previous)` returns a `LanguageDecision(language, reason)`:
+
+| Order | Rule | Reason |
+|---|---|---|
+| 1 | An explicit request wins: "Hindi mein samjhao", "please answer in English", "Hinglish mein bolo". If two are named, the last one counts | `request` |
+| 2 | Mostly Devanagari letters (30% or more) means Hindi | `script` |
+| 3 | Weighted evidence, below | `words` |
+| 4 | Too little evidence, such as "ok", "yes", a name or a ticket ID: keep the conversation's language | `context` |
+| 5 | No evidence and no conversation yet: English | `default` |
+
+The weighted evidence (not a single keyword list):
+- **Hindi points:** function words (weight 2 for words like *hai, nahi, kya, mujhe*, 1 for weaker
+  ones), Hindi verb endings (*-iye, -enge, -wala*), a clause-final verb as in Hindi word order,
+  postposition pairs (*ke liye, ke baare mein*), and letter pairs that are rare in English.
+- **English points:** English function words.
+- **Neither:** names, emails, URLs, ticket IDs, numbers, campus terms (CGPA, batch, internship) and
+  words shared by both languages (*main, to, me, par*).
+- **Decision:** Hindi-weighted Roman text is Hinglish. English wins a tie. A message with only one
+  point of evidence, or a one- or two-word message without a strong signal, counts as too little
+  evidence (rule 4).
+
+The previous language (`session.language`, saved only after a successful turn) is used **only** as
+the fallback in rule 4. It never overrides a message that clearly shows another language. The
+decision and its reason go into the system prompt ("The student just asked you to use Hindi, so
+switch to it now…", "…too short to show a language, so continue in Hindi…"). The prompt puts that
+per-turn line first, because live testing showed the model would otherwise answer "ok thanks" in
+English after a Hindi conversation. `language_reason` is returned in the chat response and written
+to the log.
+
+It is a heuristic, not a trained model, so unusual mixes can be misread. The tests in
+`tests/test_language.py` include full sentences in each language and the switching cases from the
+assignment brief.
+
+## Voice conversation (Mira)
+
+The hands-free loop lives in the browser, in `frontend/js/conversation.js`. It is a small state
+machine with no DOM code. Speech recognition, speech synthesis, the microphone monitor and the
+chat request are passed in as functions. `app.js` wires them up and draws each state, and the unit
+tests in `tests/js/` drive it with fakes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> starting: Start talking
+    starting --> greeting: welcome not heard yet
+    starting --> listening
+    greeting --> listening: finished or interrupted
+    listening --> hearing: sound or words
+    hearing --> thinking: pause of about 1.5 s
+    thinking --> speaking: reply arrives (same /api/chat/stream)
+    speaking --> listening: finished, tap, or the student's voice
+    listening --> paused: silent twice, errors twice, AI failed twice, tab hidden
+    paused --> listening: tap
+    listening --> muted: Mute mic
+    muted --> listening: Unmute
+    starting --> error: microphone blocked or missing
+    error --> [*]: Switch to text chat
+```
+
+- **Turn-taking.** The recognizer ends a turn after about 1.5 seconds without new words
+  (`CONVERSATION_TIMING` in `stt.js`), so there is no Send button. A tap on the circle ends the turn
+  at once. Silence for about 9 seconds counts as "nothing heard".
+- **Interruption.** A tap always stops Mira. Interruption by voice uses `mic-monitor.js`:
+  - a Web Audio analyser reads the microphone level every 50 ms; it doesn't record or upload;
+  - while nobody speaks, it learns the room's noise level;
+  - when Mira's audio starts, it measures her echo for 0.6 s;
+  - after that, only sound well above both (at least 2.2 times the echo, 4 times the room and
+    0.03 RMS) that lasts 320 ms counts as the student.
+
+  The decision is the `InterruptDetector` class, unit-tested separately. Voice interruption is off
+  on phones, where a second microphone capture can break recognition, and it can be switched off
+  in Settings.
+- **Language.** Before each listen, `resolveRecognitionLanguage()` picks the recognizer language:
+  - an override from Settings wins;
+  - Whisper gets `auto`;
+  - otherwise the browser listens in `hi-IN` after a Hindi reply, and `en-IN` otherwise.
+
+  Replies are spoken in the language the server chose.
+- **Never stuck, never listening unattended.** The loop pauses after two silent rounds, two
+  recognition errors or two AI-service failures in a row. It also pauses when the tab goes to the
+  background, before listening again. Fatal microphone errors (permission denied, no microphone,
+  microphone busy, insecure page) stop voice and offer text chat. A `run` counter cancels stale async
+  work when voice mode ends or restarts, so a late reply is never spoken.
+- **Microphone permission up front.** Where the browser supports the Permissions API, the page
+  checks `microphone` permission without prompting, so a blocked microphone is explained on the
+  welcome screen.
+- **Welcome and autoplay.** Browsers usually block audio until the user interacts with the page.
+  The welcome is tried on load, and a speech that errors with `not-allowed` or doesn't start
+  within 2.5 seconds counts as blocked. The main button then becomes **Start conversation** and
+  Mira greets after the click.
+- **Buttons in voice mode.** A Yes / No press on a ticket card during a voice conversation goes
+  through the same loop as a typed message (`input_mode: "text"`), so the reply is spoken and
+  listening continues.
+
+**It is turn-based, not full duplex.** Mira doesn't listen while she is thinking, and the start of
+a voice interruption can be lost while the recognizer restarts. A streaming speech-to-speech model
+would avoid that, but it would need a paid real-time API and audio streaming infrastructure that
+this prototype doesn't have.
 
 ## Placement retrieval
 
@@ -297,32 +417,38 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    MIC["Microphone button"] --> E{"STT engine<br/>from /api/health"}
-    E -- "browser (default)" --> W["Web Speech API<br/>en-IN or hi-IN"]
-    E -- "groq_whisper" --> R["MediaRecorder"] --> P["POST /api/stt"] --> G["Groq Whisper"]
-    W --> BOX["Transcript in the message box<br/>student checks and edits"]
-    G --> BOX
-    BOX -- "Send, input_mode: voice" --> CHAT["Same chat pipeline as typing"]
+    MIC["Voice conversation<br/>or dictation button"] --> E{"STT engine<br/>from /api/health"}
+    E -- "browser (default)" --> W["Web Speech API<br/>en-IN or hi-IN, from the conversation"]
+    E -- "groq_whisper" --> R["MediaRecorder"] --> P["POST /api/stt?language=auto"] --> G["Groq Whisper"]
+    W --> V{"Which mode?"}
+    G --> V
+    V -- "voice conversation" --> CHAT["Sent at once, input_mode: voice<br/>same chat pipeline as typing"]
+    V -- "dictation" --> BOX["Transcript in the message box<br/>student checks and edits"] -- "Send" --> CHAT
 ```
 
 - **Default: the browser's speech recognition** (Chrome or Edge). It costs nothing and needs no
-  key, but the audio goes to the browser maker's speech service. The page uses `en-IN` or `hi-IN`;
-  Hinglish uses `en-IN`.
+  key, but the audio goes to the browser maker's speech service. It needs a language before it
+  starts and can't detect one from the audio. In **Auto-detect** mode the page uses `hi-IN` after
+  a Hindi reply and `en-IN` otherwise; Hinglish uses `en-IN`, which writes it in Roman letters.
 - **Optional: Groq Whisper** (`STT_PROVIDER=groq_whisper`).
   - The browser records with `MediaRecorder` and uploads the raw audio to `/api/stt` (max 5 MB,
     60 seconds).
   - The server forwards it to Groq and never stores it.
+  - With `language=auto` (the default), Whisper detects the language. If it returns Urdu
+    script for what is usually Hindi speech, the server asks again with `language=hi`.
   - Whisper's `no_speech_prob`, `avg_logprob` and `compression_ratio` are used to flag silence,
     low confidence and repeated text. Known phantom phrases ("Thank you for watching") on silent
     audio count as no speech.
-- **Nothing is sent automatically.** The transcript goes into the message box so the student can
-  fix names, emails and ticket IDs. On sending, `input_mode: "voice"` adds one line to the system
-  prompt asking the model to confirm unclear details.
+- **Dictation sends nothing automatically.** In text chat the transcript goes into the message box
+  so the student can fix names, emails and ticket IDs. **In a voice conversation** it is sent when
+  the student pauses, because that is what a conversation is. `input_mode: "voice"` then tells the
+  model the text may contain recognition mistakes and that it should confirm unclear details. Emails
+  are always read back before a ticket, and the ticket needs an explicit yes.
 - **Failures handled in the page:**
   - microphone blocked or missing;
   - silence (stops after about 8 to 10 seconds);
   - low confidence (warning shown);
-  - recordings over 60 seconds;
+  - recordings over 60 seconds (voice mode says the end may be missing);
   - transcripts over 1,000 characters (cut, with a note);
   - network or provider errors.
 
@@ -342,14 +468,19 @@ flowchart LR
 - **Voice choice** (`frontend/js/tts.js`):
   - English uses an Indian English voice, then British or US English.
   - Hindi uses a `hi-IN` voice. If none is installed, the page shows a note instead of reading
-    Hindi with an English voice.
+    Hindi with an English voice. In a voice conversation the note appears and the loop carries on.
   - Hinglish uses Indian English, then Hindi.
+  - Among equally good voices a female voice is preferred, so Mira sounds like one person across
+    languages. Language and quality always come first.
 - **Playback.**
   - Speech is split into pieces of about 180 characters, because Chrome can cut off long speech.
-  - It stops when the microphone starts, a new question is sent, the chat is cleared or the page
-    is left.
-  - Students can stop or replay any answer, turn automatic reading off and choose Slow, Normal or
-    Fast. These settings are kept in `localStorage`.
+  - Playback that doesn't start within a time limit counts as failed. That is how a blocked
+    welcome is detected.
+  - It stops when the microphone starts, a new question is sent, the chat is cleared, the view
+    changes or the page is left.
+  - In a voice conversation every reply is spoken unless **Mute Mira** is on. In text chat,
+    automatic reading is off by default (a Settings option), and any answer can be played with
+    **Listen**. Speed is Slow, Normal or Fast. Settings are kept in `localStorage`.
 - **Text always comes first.** The answer is shown before audio starts. Only answers are spoken,
   never error messages.
 
@@ -363,5 +494,7 @@ flowchart LR
 | Exact filters, no vector database | Precise and explainable for structured placement data | Free-text questions depend on the model choosing good filters |
 | One agent and a fixed tool list | Easy to test and to reason about safety | No planning across many steps |
 | Browser speech engines | Free, no keys | Quality depends on the browser and installed voices |
+| Turn-based voice loop in the browser | Real voice conversation with no streaming servers or paid real-time API; fully unit-testable | Not full duplex: no listening while thinking; interruption by voice depends on echo |
+| Heuristic language detection | Instant, free, explainable (`language_reason`), testable sentence by sentence | Unusual mixes of Hindi and English can be misread |
 
 Limits and gaps are listed in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).

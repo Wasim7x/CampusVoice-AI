@@ -1,6 +1,7 @@
 # Known limitations
 
-CampusConnect is an assignment prototype built in a few hours. This page lists:
+CampusConnect, with its voice-first assistant Mira, is an assignment prototype built in a few
+hours. This page lists:
 - what it does not do;
 - what has not been verified;
 - the trade-offs made on purpose.
@@ -12,15 +13,53 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 - **Testing by another real person is pending.** Nobody other than the developer has used the app
   yet. The [tester guide](TESTER_GUIDE.md) and [feedback form](FEEDBACK_TEMPLATE.md) are ready.
 - **Real LLM behaviour beyond the scripted scenarios.** The 20 live scenarios were run once per
-  model on 19 December 2026; `openai/gpt-oss-120b` passed 20/20. Model output varies between runs
-  and wordings, so this is good evidence, not a guarantee.
+  model on 19 December 2026; `openai/gpt-oss-120b` passed 20/20. The 3 Mira scenarios were run
+  once, plus one re-run after a fix. Model output varies between runs and wordings, so this is good
+  evidence, not a guarantee.
 - **Real speech quality.** Recognition accuracy and voice quality were tested only with simulated
   speech, a generated WAV file and a silent voice. Judging them needs a person with a microphone
   and speakers.
-- **Browsers and devices.** Only desktop Chrome was tested, including a phone-sized viewport for
-  the layout. Edge, Firefox, Safari and real phones were not tested.
+- **A real voice conversation has not been tried.** The voice loop was tested with fakes (unit
+  tests) and with simulated speech and a synthetic microphone signal (browser checks). Turn-end
+  timing with real pauses, interruption with real echo on speakers, and Whisper's language
+  detection on real audio are unverified.
+- **Screen readers.** Accessible names, language tags and focus were checked automatically, not
+  with NVDA, JAWS or VoiceOver.
+- **Browsers and devices.** Only desktop Chrome was tested, including tablet and phone-sized
+  viewports for the layout. Edge, Firefox, Safari and real phones were not tested.
 - **Gemini.** It is supported through the same code path as Groq, but it was not run against the
   real Gemini API.
+
+## Voice conversation (Mira)
+
+- **Turn-based, not full duplex.** Mira listens, then thinks, then speaks. She does not listen while
+  she is thinking, so words said then are lost. This is a loop around the browser's speech
+  recognition and speech synthesis, not a streaming speech-to-speech model.
+- **The end of a turn is a pause of about 1.5 seconds.** A student who pauses mid-sentence to think
+  may be cut off. Pressing the circle ends a turn early; there is no way to make a turn longer except
+  to keep talking.
+- **Interrupting by voice is approximate.**
+  - The first moment of what the student says while interrupting can be lost, because the
+    recognizer starts after Mira stops.
+  - On speakers, the microphone also hears Mira. The detector measures her echo and needs clearly
+    louder, sustained sound, but a loud room or loud speakers can still cause a false interruption,
+    or make a real one harder.
+  - Headphones work best. Tapping the circle always works, and voice interruption can be turned
+    off in Settings.
+  - It is not used on phones, where a second microphone capture can break speech recognition.
+- **Pauses instead of endless listening.** After two silent rounds, two recognition errors or two
+  AI-service failures, and whenever the tab goes to the background, the conversation pauses until
+  the student taps. That is deliberate (no unattended open microphone), but it means a tap is needed
+  to continue.
+- **Audio autoplay.** Most browsers block Mira's spoken welcome until the student clicks. The page
+  detects this and greets after the click, but a first-time visitor usually sees, not hears, the
+  welcome.
+- **Microphone permission is checked up front only where the browser supports it** (the
+  Permissions API, for example Chrome and Edge). Elsewhere, a blocked microphone is found when voice
+  starts.
+- **The voice conversation needs speech recognition.** In browsers without it (Firefox) and
+  without the Whisper engine configured, only text chat and spoken replies are available, and the
+  page says why.
 
 ## Speech recognition
 
@@ -34,17 +73,31 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 - **Hinglish has no dedicated mode** in either engine, so mixed scripts are expected: English words
   in Devanagari, or Hindi in Roman letters.
 - **Accuracy drops** with background noise, strong accents, and very short or very long clips.
-- **Company names and email addresses** are the most common mistakes. This is why the transcript
-  is always shown for editing before it is sent, and why ticket details are read back before the
-  student confirms.
+- **Company names and email addresses** are the most common mistakes. With dictation in text chat
+  the transcript is shown for editing before it is sent. **In a voice conversation it is sent as
+  soon as the student pauses**, so a misheard word reaches the model. The model is told the text
+  may contain recognition mistakes and to ask when something important is unclear, and ticket
+  details are always read back before the student confirms, but a student may still need to
+  correct a detail or switch to typing for an email address.
+- **The browser engine can't detect the language from audio.** It must be told a language before
+  listening. In Auto-detect mode it uses Hindi (`hi-IN`) after a Hindi reply and Indian English
+  (`en-IN`) otherwise, so the first Hindi sentence after English can be transcribed badly; repeating
+  it, or typing, fixes it. Choosing Hindi in Settings avoids it. Whisper detects the language from
+  the audio.
 - **From another device on the network over plain `http`,** the microphone is blocked by the
   browser. Typing still works.
 
 ## Language
 
-- **Language detection is a heuristic.** It counts Devanagari letters and checks a Hinglish word
-  list. Short or mixed messages can be classified as English, so the reply may come back in
-  English.
+- **Language detection is a heuristic, not a trained model.** It scores the script, weighted Hindi
+  and English grammar words, Hindi verb endings and word order, and explicit requests ("Hindi mein
+  samjhao"). Short or neutral messages keep the conversation's language. Unusual mixes can still be
+  misread, for example a Hinglish sentence made mostly of English words.
+- **The reply language is decided in code but written by the model.** The prompt tells the model
+  which language to use; in the live tests it followed, after one fix (it had answered "ok thanks"
+  in English during a Hindi conversation). A different wording could still slip.
+- **Mira is a persona in the prompt.** She speaks of herself in the feminine form in Hindi and
+  Hinglish because the prompt asks for it; the model can occasionally slip.
 - **Hindi replies can be terse.** In the live run, a Hindi message about a registration problem got
   "please tell me your full name" without first saying a ticket would be raised.
 - **The yes/no check uses word lists.** "yes", "haan", "हाँ" and similar count as yes. Anything
@@ -52,7 +105,9 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   clear yes), but unusual phrasings may need a second answer.
 - **Spoken replies depend on the voices installed.** Many setups have no Hindi voice. The app then
   says so and shows the answer as text only. Hinglish is read by an Indian English voice when one
-  is available, and can sound unnatural.
+  is available, and can sound unnatural. Mira prefers a female voice in each language, but if the
+  only voice for a language is male, she uses it, so she may not sound like the same person in
+  every language.
 - Only English, Hindi and Hinglish are supported. Other Indian languages are not.
 
 ## Provider dependencies
@@ -114,14 +169,17 @@ Other behaviour to know about:
   create it. The student has to ask again.
 - **Progress shows tool steps only.** The page shows "Searching placement records…" and similar
   while it works, but the answer text arrives all at once (no word-by-word streaming).
-- **The chat shown on the page is stored in the browser** (localStorage). If the connection drops
-  mid-answer, the server may have saved a turn the page never showed.
+- **The chat shown on the page is stored in the browser tab** (sessionStorage). If the connection
+  drops mid-answer, the server may have saved a turn the page never showed.
 - **Long answers are read only up to about 900 characters.** The rest stays on screen.
 - **Server logs** contain no messages, emails or keys.
 
 ## Testing
 
-- **Browser checks used local scripts that are not committed** (they need a Node.js setup the app
-  does not). The README's manual checklists cover the same journeys by hand.
+- **The first version's browser checks used local scripts that are not committed.** The README's
+  manual checklists cover the same journeys by hand. The Mira browser checks are committed
+  (`tests/browser/`) but optional: they need `npm install --no-save playwright-core` and are not run
+  by `pytest`.
+- **The JavaScript unit tests need Node 18+.** Without it, `pytest` skips them.
 - No load testing was done.
 - Real-person testing is pending (see above).

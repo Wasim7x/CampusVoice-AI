@@ -8,24 +8,32 @@ This document explains how CampusConnect is tested. It covers:
 
 Known gaps are listed in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
-Results below are from **19 December 2026**, Windows 11, Python 3.14, Chrome (headless).
+Results below are from **19 December 2026**, Windows 11, Python 3.14, Node 24, Chrome (headless).
+The first version was tested in Stages 1–10. The voice-first **Mira** enhancement was tested on the
+same day; its results are marked "Mira" below.
 
 ## Summary
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, speech text, edge cases | **396 passed**, 20 skipped (the live-LLM scenarios, which run only on request) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, edge cases, and the JavaScript unit tests | **470 passed**, 23 skipped (the live-LLM scenarios, which run only on request) |
+| JavaScript unit tests (`node --test tests/js/`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors), the voice-interruption detector, recognition language and voice choice | **48 passed** (3 files) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
-| Browser checks (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice) | Run on 19 Dec 2026 on Groq's free plan: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)) |
-| Real microphone and speakers | Recognition accuracy and voice quality | **Not run yet**: needs a person (Stage 10) |
+| Browser checks, first version (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
+| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **110/110 passed** (9 scenarios, [table below](#mira-browser-checks)) |
+| Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)) |
+| Real microphone and speakers | Recognition accuracy, voice quality, echo and interruption in a real room | **Not run yet**: needs a person |
 | Real-person test | Another student completes the tester tasks and gives feedback | **Pending**: guide and feedback form are ready ([below](#real-person-testing-stage-10)) |
 
 ## How to run the tests
 
 ```powershell
-# All automated tests (about 5 seconds; no API key, no network, never touches data/campusconnect.db)
+# All automated tests (about 15 seconds; no API key, no network, never touches data/campusconnect.db).
+# Includes the JavaScript unit tests when Node 18+ is installed (skipped otherwise).
 .venv\Scripts\python -m pytest
+
+# Only the JavaScript unit tests
+node --test tests/js/
 
 # Only the Stage 9 edge cases
 .venv\Scripts\python -m pytest tests/test_stage9_edge_cases.py -v
@@ -33,10 +41,14 @@ Results below are from **19 December 2026**, Windows 11, Python 3.14, Chrome (he
 # Check the knowledge files
 .venv\Scripts\python scripts/validate_data.py
 
-# Optional: live conversations with the real model in .env (about 55 API calls; it paces itself for
-# free-tier limits and takes about 10 minutes).
+# Optional: live conversations with the real model in .env (about 65 API calls; it paces itself for
+# free-tier limits and takes over 10 minutes). Add -k mira for only the 3 Mira scenarios (~12 calls).
 # Prints every conversation so a person can read the replies.
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
+
+# Optional: Mira browser checks (needs Chrome or Edge, and a mock-mode server on port 8765;
+# setup is at the top of the file)
+node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 ```
 
 ### How the automated tests work
@@ -50,33 +62,50 @@ $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -
   just the prompt.
 - Provider failures (401, 429, 5xx, timeouts, network errors) are simulated with a mock HTTP
   transport, so error handling is tested without calling Groq or Gemini.
+- **The voice loop is tested without a browser.** `frontend/js/conversation.js` takes speech
+  recognition, speech synthesis, the microphone monitor and the chat request as functions, so the
+  JavaScript tests pass in fakes. For example: a recognizer that "hears" a given sentence, a voice
+  that never finishes until interrupted, or a chat request that fails. To check that these tests
+  can fail, three deliberate bugs were put into `conversation.js` one at a time (not counting a
+  send failure, ignoring the background tab, sending a button press as spoken). Each made its own
+  test fail.
 
 ### Test files
 
 | File | Tests | Focus |
 |---|---:|---|
 | `test_tickets.py` | 59 | Ticket validation, lookup, ID format, duplicates, database errors, persistence, privacy |
-| `test_confirmation.py` | 40 | The yes / no / unclear classifier in English, Hindi and Hinglish |
-| `test_stt.py` | 37 | Whisper client, `/api/stt` validation and errors, voice input mode |
+| `test_language.py` | 54 | English / Hindi / Hinglish detection: full sentences, explicit requests ("Hindi mein samjhao"), short messages keeping the conversation's language, the previous language never overriding a clear new one |
+| `test_confirmation.py` | 46 | The yes / no / unclear classifier in English, Hindi and Hinglish, including spoken forms ("Yes Mira, create it", "yes Mira but change my email") |
+| `test_stt.py` | 41 | Whisper client, `/api/stt` validation and errors, voice input mode, `language=auto` and the Urdu-script retry |
 | `test_placement_service.py` | 32 | Placement search filters, deadlines, demo-data labels |
 | `test_speech_text.py` | 29 | Turning a reply into speakable text (IDs, dates, links, Hindi punctuation) |
 | `test_ticket_tools.py` | 24 | Prepare / create / cancel / status tools and the confirmation guard |
 | `test_llm_provider.py` | 23 | Request format, tool-call parsing, retries, error mapping, key never logged |
 | `test_knowledge_tools.py` | 21 | Placement and FAQ tools as the LLM sees them |
 | `test_agent.py` | 17 | Agent loop: tool rounds, validation, unknown tools, bounded loop, history |
+| `test_mira.py` | 17 | Mira: language switching over five turns with the right prompt hint, persona, a failed turn not changing the language, mock mode in three languages, tickets confirmed by voice (and unclear spoken answers blocked even when the model tries), voice and text in one conversation |
 | `test_stage5_acceptance.py` | 17 | Stage 5 acceptance list, end to end over several turns |
 | `test_stage9_edge_cases.py` | 18 | Stage 9 bugs and edge cases, plus the ID-hyphen fix from the live runs |
 | `test_chat_api.py` | 13 | `/api/chat`: languages, memory, friendly 503s, 409 for overlapping turns |
-| `test_language.py` | 12 | English / Hindi / Hinglish detection |
 | `test_stage4_acceptance.py` | 11 | Stage 4 placement questions |
 | `test_faq_service.py` | 10 | FAQ search |
 | `test_chat_stream.py` | 9 | `/api/chat/stream` progress lines, errors, session lock |
 | `test_chat_mock.py` | 8 | Mock mode and request validation (empty, too long, bad session ID) |
 | `test_session_store.py` | 6 | Session expiry, eviction, concurrent turns, history trimming |
-| `test_frontend_and_errors.py` | 5 | Static files and JSON error shapes |
+| `test_frontend_and_errors.py` | 7 | Static files, JSON error shapes, the three views, no manual language dropdown, voice modules served as JavaScript |
 | `test_health.py` | 3 | Health endpoint, no keys exposed, missing-key warning |
 | `test_validate_data_script.py` | 2 | The data validation script |
-| `test_live_llm.py` | 20 | Live scenarios (skipped unless `RUN_LIVE_LLM=1`) |
+| `test_frontend_js.py` | 3 | Runs each `tests/js/*.test.mjs` file with Node (skipped without Node 18+) |
+| `test_live_llm.py` | 23 | Live scenarios (skipped unless `RUN_LIVE_LLM=1`) |
+
+JavaScript unit tests (`tests/js/`):
+
+| File | Tests | Focus |
+|---|---:|---|
+| `conversation.test.mjs` | 22 | The voice loop: turn order, greeting, reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice |
+| `mic-monitor.test.mjs` | 7 | The interruption detector: the student's voice over Mira's echo fires once; echo peaks, short noises and noisy rooms don't; disarm |
+| `speech.test.mjs` | 12 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda |
 
 ### Browser checks
 
@@ -87,9 +116,9 @@ microphone playing a WAV file, and speech synthesis by a recorder that plays not
 the page handles every state correctly; they do **not** measure the quality of a real model,
 recogniser or voice.
 
-These scripts were run locally during development and are **not committed** to the repository
-(they need a Node.js setup that the app itself does not). The journeys can be repeated by hand
-with the manual checklists in the README.
+These first-version scripts were run locally during development and are **not committed** to the
+repository. The journeys can be repeated by hand with the manual checklists in the README. The
+Mira checks below are committed.
 
 | Run | Backend mode | Result |
 |---|---|---|
@@ -111,6 +140,55 @@ with the manual checklists in the README.
 test setup provides one, so it did not apply. The no-Hindi-voice path is still covered by a
 stubbed check.
 
+### Mira browser checks
+
+`tests/browser/e2e_mira.mjs` drives the real page in headless Chrome against the real FastAPI app
+in mock mode. Speech recognition, speech synthesis, the microphone (an oscillator whose loudness the
+test controls) and microphone permission are replaced by `tests/browser/stubs.js`. So it checks
+what the page does around speech, not recognition accuracy or voice quality. It is optional: it
+needs `npm install --no-save playwright-core` and is not run by `pytest`. Run on 19 December 2026:
+
+| Scenario | Checks | What it covers |
+|---|---:|---|
+| `welcome_autoplay_blocked` | 9/9 | Welcome view on a new visit; blocked autoplay turns the button into **Start conversation** with a note; the first interaction plays the welcome; an English female voice is chosen |
+| `voice_loop_and_mode_switching` | 27/27 | Greeting, then listening with no click; the turn is sent automatically as `input_mode: "voice"`; the reply is spoken; two silent rounds pause; voice → text → voice keeps the session id and one history in order; text replies are silent by default; End stops the microphone; a reload restores the view and history |
+| `permission_denied` | 5/5 | Microphone denied: error state, explanation, **Switch to text chat** works |
+| `interrupt_by_tap_and_voice` | 8/8 | A tap interrupts Mira; the student's (simulated) voice interrupts her; with the setting off, voice does not |
+| `mute_and_errors` | 12/12 | Mute really stops the microphone tracks; unmute listens again; two network errors pause with **Try again**; with Mira muted, replies are shown but not spoken |
+| `languages_and_voices` | 18/18 | Hindi question gives a Devanagari reply read by a Hindi voice; the next recognizer switches to `hi-IN`, and back to `en-IN` after English; Hinglish is read by the Indian English voice; the Settings override is used; with no Hindi voice there is a notice, Hindi is not read by an English voice, and the conversation continues |
+| `resilience` | 10/10 | Blocked microphone explained on the welcome screen before starting; the AI service failing twice pauses (exactly two attempts); a background tab pauses and a tap continues |
+| `accessibility_polish` | 15/15 | Every visible control has an accessible name (welcome, text, voice, phone); Hindi text tagged `lang="hi"`, including Mira's caption; focus moves to the circle; Esc interrupts; no toggle has both `aria-pressed` and a changing label; no horizontal scrolling at 390 px; Clear chat hidden on welcome |
+| `responsive_screens` | 6/6 | Tablet (820 px) and phone (390 px) layouts for welcome, voice (with the transcript toggle) and text chat, with no horizontal scrolling; screenshots reviewed by eye |
+
+## Mira test matrix
+
+How each item in the Mira brief's testing list is covered. "JS" is a `tests/js` unit test, "Browser"
+a Mira browser scenario, "Live" a Mira live scenario.
+
+| Item | How it is tested | Result |
+|---|---|---|
+| Switching between voice and text | Automated: `test_mira.py::test_voice_and_text_turns_share_one_conversation`. Browser: `voice_loop_and_mode_switching` (same session id, one history, back and forth) | Pass |
+| English, Hindi and Hinglish conversations | Automated: `test_language.py` (full sentences), `test_mira.py` (mock mode in each language). Browser: `languages_and_voices`. Live: "mira language switch", "mira voice ticket hinglish", plus the first version's "hindi" and "hinglish" | Pass |
+| Language switching inside one conversation | Automated: `test_mira.py::test_agent_follows_language_switches_and_keeps_context_for_short_replies` (5 turns, checks the decision and the prompt hint), `test_language.py` switching cases. Live: "mira language switch" (en → hi by request → "ok thanks" stays hi → en by request) | Pass, after the fix in bug 9 below |
+| Ticket creation through voice with explicit confirmation | Automated: `test_mira.py` (spoken "yes" in 4 phrasings creates the ticket; "yes Mira but…" and other unclear answers create nothing even when the scripted model calls the tool; a spoken "no" cancels). Live: "mira voice ticket hinglish" (no ticket after the first turn; created after "haan Mira, bana do") | Pass |
+| Microphone permission denial | JS: denied on opening and while listening. Browser: `permission_denied`, `resilience` (explained before starting) | Pass |
+| Missing TTS voices | JS: `pickVoice` returns none without a Hindi voice; the loop shows a notice and continues. Browser: `languages_and_voices` (no-Hindi-voice browser) | Pass |
+| Speech provider failures | Automated: `test_stt.py` (Whisper errors, timeouts, retries). JS: recognition errors twice pause. Browser: `mute_and_errors` (network errors) | Pass |
+| AI service failures during a voice conversation | JS: two failures pause, one failure then success doesn't. Browser: `resilience` | Pass |
+| Interrupted conversations | JS: tap, voice, interruption off, End while thinking drops the late reply. Browser: `interrupt_by_tap_and_voice` | Pass |
+| Existing features remain functional | The whole first-version suite still passes unchanged, apart from two exact-body tests that gained the new `language_reason` field: 470 passed | Pass |
+
+## Bugs found and fixed during the Mira work
+
+| # | Bug (found by) | Fix | Regression test |
+|---|---|---|---|
+| 9 | After a switch to Hindi, "ok thanks" was correctly detected as Hindi from context, but the model answered in English. The prompt's general "language of the latest message" rule beat the per-turn hint (found by the live run) | `system_prompt.md`: the per-turn language decision comes first and short replies such as "ok" or "thanks" are said not to switch the language; the context hint says so too | `test_mira.py::test_system_prompt_introduces_mira_and_the_latest_language_rule`; live "mira language switch" re-run passed ("आपका स्वागत है!…") |
+| 10 | "Yes, create the ticket" in a Hindi conversation switched the language to English on one word of evidence (found while writing the detector tests) | `language.py`: a message with only one point of evidence counts as too little, so the conversation's language is kept | `test_language.py` context cases |
+| 11 | If the microphone was blocked while Mira's welcome was playing, the "microphone blocked" note never appeared (found by the browser checks) | `app.js`: availability is re-checked when the welcome ends | Browser: `resilience` permission pre-check |
+| 12 | In voice mode, the "recording stopped after 60 seconds" warning was dropped, and the Whisper engine never reported the time limit at all (found by code review) | `stt.js` reports `cutOffAfter` from both engines; `conversation.js` shows a notice worded for a conversation | `conversation.test.mjs`: time-limit notice; `heardWarning` cases |
+| 13 | Accessibility: buttons such as "Mute mic" / "Unmute mic" also had `aria-pressed`, so screen readers said "Unmute mic, pressed"; on phones the header buttons' text was `display: none`, leaving only a tooltip as their name (found by the accessibility review) | `aria-pressed` removed where the label changes (styling uses `data-active`); header text visually hidden instead | Browser: `accessibility_polish` |
+| 14 | A muted control's icon turned indigo on its dark background under the mouse, so it was barely readable (found by reviewing screenshots) | `style.css`: active controls keep a white icon on hover | Screenshot re-checked |
+
 ## Stage 9 test matrix
 
 "Automated" means a `pytest` test; "Browser" means one of the runs above; "Live" means a
@@ -125,8 +203,8 @@ stubbed check.
 | Placement retrieval | Automated: `test_placement_service.py`, `test_knowledge_tools.py`, `test_stage4_acceptance.py`. Browser: Stages 4, 8 (sources block) | Pass |
 | Ticket creation | Automated: `test_tickets.py::test_create_valid_ticket`, `test_stage5_acceptance.py::test_ticket_creation_with_confirmation` (the database, not the reply, is checked). Browser: Stages 5, 8, 9 | Pass |
 | Ticket lookup | Automated: `test_tickets.py::test_lookup_ticket`, `::test_lookup_accepts_spoken_or_typed_variants`, `test_stage5_acceptance.py::test_ticket_status_lookup`. Browser: Stage 8 lookup form | Pass |
-| Confirmation before actions | Automated: `test_confirmation.py` (40), `test_ticket_tools.py` guard tests, `test_stage5_acceptance.py::test_model_creating_without_asking_is_refused`. Browser: Stage 5 | Pass |
-| Speech recognition | Automated: `test_stt.py` (37). Browser: Stage 6 both engines (simulated speech) | Pass (real accuracy: not tested, see limitations) |
+| Confirmation before actions | Automated: `test_confirmation.py` (46), `test_ticket_tools.py` guard tests, `test_stage5_acceptance.py::test_model_creating_without_asking_is_refused`. Browser: Stage 5 | Pass |
+| Speech recognition | Automated: `test_stt.py` (41). Browser: Stage 6 both engines (simulated speech) | Pass (real accuracy: not tested, see limitations) |
 | Speech output | Automated: `test_speech_text.py` (29). Browser: Stage 7 | Pass (real voice quality: not tested) |
 | Conversation history | Automated: `test_chat_api.py::test_context_is_kept_per_session`, `test_agent.py::test_conversation_context_is_sent_on_the_next_turn`, `test_session_store.py`. Browser: Stage 3 (history grows, Clear resets it) | Pass |
 | Frontend/backend communication | Automated: `test_frontend_and_errors.py`, `test_chat_stream.py`. Browser: every run (the page uses `/api/chat/stream`, `/api/tickets`, `/api/stt`, `/api/health`) | Pass |
@@ -207,6 +285,23 @@ answer as demo data, replied in Hinglish (Roman script) and Hindi (Devanagari), 
 only after a "yes". One Hindi reply was terse: it asked for the student's name without first saying
 it would raise a ticket.
 
+### Live LLM runs (Mira)
+
+The three Mira scenarios (`-k mira`) were run on **19 December 2026** on `openai/gpt-oss-120b`,
+Groq's free plan, through the real app. About 20 model calls in total, including retries after
+rate limits; the app's retry handled every 429.
+
+| Scenario | First run | After the fix |
+|---|---|---|
+| "mira persona" ("Who are you?") | Pass: introduced herself as Mira | Not re-run |
+| "mira voice ticket hinglish" (spoken Hinglish problem report, then "haan Mira, bana do") | Pass: Roman-script replies, no ticket after the first turn, ticket created after the yes | Not re-run |
+| "mira language switch" (4 turns) | **Fail on turn 3:** "ok thanks" after the switch to Hindi got "You're welcome! If you have any more questions, just let me know." | **Pass:** turn 3 got "आपका स्वागत है! अगर और कोई सवाल हो तो बताइए।", and turn 4 switched back to English when asked |
+
+The fix (bug 9) changed only the language lines of the system prompt, so the two scenarios that
+had passed were not re-run, to save the free quota. That they still pass is expected, not measured.
+The answers were read in full: the Hindi eligibility answer and the English AI-roles answer came
+from the FAQ and placement tools, and the placement answer labelled the records as demo data.
+
 ### Problems found in the live runs and fixed
 
 | # | Problem | Fix | Test |
@@ -234,10 +329,16 @@ real LLM (README, "Configuring AI and speech providers"). Use demo details (`Tes
 | 9 | Click **No** | Nothing is created; the draft is discarded |
 | 10 | Ask again and click **Yes** | A **Ticket created** card with a real ID (Copy button); the ID works in **Check a ticket** |
 | 11 | Ask "What is the status of CC-ZZZZZZ?" | Says no ticket was found (valid format, unknown ID) |
-| 12 | Speak a question (mic button), with English, then Hinglish selected | The transcript appears in the box to edit; nothing is sent until you press Send |
-| 13 | Let an answer be read aloud; press **Stop**, then **Listen** | Speech stops at once and replays from the start |
+| 12 | In text chat, dictate a question with the microphone button | The transcript appears in the box to edit; nothing is sent until you press Send |
+| 13 | In text chat, press **Listen** under an answer, then **Stop** | Reading starts, then stops at once |
 | 14 | Send an empty message, then paste more than 1,000 characters | Nothing is sent; the box stops at 1,000 characters |
 | 15 | Click **Clear chat** | The conversation starts fresh; a later "yes" does not create an old draft |
+| 16 | Open the page in a new tab | Mira's welcome is spoken, or **Start conversation** with a note if the browser blocks audio |
+| 17 | Start a voice conversation and ask about AI internships, then stay quiet | After about 1.5 s the question is sent; Mira answers aloud and listens again |
+| 18 | Say "Achha, ab mujhe eligibility criteria Hindi mein samjhao.", then "ok thanks" | Both answered in Hindi (Devanagari) |
+| 19 | Tap the circle while Mira is speaking | She stops at once and listens |
+| 20 | Raise a ticket by voice and confirm with "haan, bana do" | The ticket is created only after the yes; the card shows the real ID |
+| 21 | Press **Text chat**, type a follow-up, then the sound-wave button | One conversation throughout; Mira continues listening without greeting again |
 
 The README's **Manual voice checklist** and **Manual speech checklist** cover microphone and voice
 cases in more detail (silence, blocked microphone, noise, no Hindi voice, speed). The
@@ -254,14 +355,17 @@ after real feedback has been received.
 1. **Connect a real AI model** (README, "Connect an AI model"); `openai/gpt-oss-120b` is
    recommended (see the live runs above). In mock mode the assistant can't answer any of the tester tasks.
 2. **Mind the daily quota.** The free plan allows 100 requests a day per model; the live check uses
-   about 55, and a 15-minute session needs about 30–40. Run the live check on a different day from
+   about 65, and a 15-minute session needs about 30–40. Run the live check on a different day from
    the session (or skip it if a recent run passed).
 3. **Use Chrome or Edge on the host computer** at http://localhost:8000. Browsers allow the
    microphone only on `localhost` or `https`: from another device over plain `http`, typing works
    but the microphone is blocked.
-4. **Check voice once:** ask one question by speaking, and get a Hindi reply read aloud. If no Hindi
-   voice is installed, the app says so and shows the text only; note this for the session.
-5. **Reset:** click Clear chat, turn voice replies on, set reply speed to Normal.
+4. **Check voice once:** have a short voice conversation, including one Hindi reply read aloud. If no
+   Hindi voice is installed, the app says so and shows the text only; note this for the session.
+   With speakers instead of headphones, check that Mira doesn't interrupt herself; if she does,
+   turn off **Interrupt Mira by speaking** in Settings.
+5. **Reset:** click Clear chat; in Settings, set speech recognition to Auto-detect and the speaking
+   speed to Normal.
 6. **Hand over** the tester guide and feedback form. Let the tester work alone, help only if they
    are stuck, and note where they hesitated (host section of the form).
 7. **Afterwards,** collect the filled form and the host notes.
@@ -289,6 +393,11 @@ host's notes. Nothing here will be written from simulated or assumed sessions.
 - **Real speech.** Recognition accuracy (English, Hindi, Hinglish, noise) and voice quality need a
   person with a microphone and speakers: see the manual checklists in the README and the
   real-person testing section above.
-- **Other browsers and devices.** Checks ran in desktop Chrome (with a mobile-sized viewport for
-  layout). Edge, Firefox, Safari and real phones were not tested.
+- **A real voice conversation.** Turn-end timing with real pauses, interruption by voice with real
+  echo on speakers, and Whisper's automatic language detection on real audio. The automated checks
+  use simulated speech and a synthetic microphone signal.
+- **Screen readers.** Accessible names, language tags and focus were checked automatically; no one
+  has used the app with NVDA, JAWS or VoiceOver.
+- **Other browsers and devices.** Checks ran in desktop Chrome (with tablet and phone-sized
+  viewports for layout). Edge, Firefox, Safari and real phones were not tested.
 - **Load.** No load or concurrency testing beyond overlapping turns on one session.

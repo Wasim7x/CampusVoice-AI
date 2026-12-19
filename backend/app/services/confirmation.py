@@ -41,7 +41,7 @@ _FILLER = {
     "that's", "ticket", "do", "is", "are", "all", "details", "everything", "looks", "sounds", "good",
     "fine", "great", "perfect", "right", "now", "and", "thanks", "thank", "you", "sir", "ma'am",
     "kar", "karo", "kr", "de", "dijiye", "kijiye", "hai", "hain", "ho", "ye", "yeh", "sab", "toh",
-    "to", "abhi", "mera", "meri", "wala", "wali",
+    "to", "abhi", "mera", "meri", "wala", "wali", "mira", "i",  # "Yes Mira, I confirm" (voice)
     "है", "हैं", "कर", "करो", "दो", "दीजिए", "कीजिए", "टिकट", "सब", "ये", "यह", "अभी", "प्लीज़", "प्लीज",
     "धन्यवाद", "मेरा", "मेरी",
 }

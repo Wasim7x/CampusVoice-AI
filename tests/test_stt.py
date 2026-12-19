@@ -265,3 +265,40 @@ def test_voice_message_goes_through_the_normal_agent_with_a_hint():
 def test_invalid_input_mode_rejected(client):
     response = client.post("/api/chat", json={"session_id": "voice-test-0002", "message": "hi", "input_mode": "telepathy"})
     assert response.status_code == 422
+
+
+# ---------- automatic language (Mira's voice mode) ----------
+
+def test_auto_lets_whisper_detect_the_language():
+    stt, requests, _ = make_stt(lambda r: httpx.Response(200, json=verbose("मुझे प्लेसमेंट के बारे में बताओ", language="hindi")))
+    result = stt.transcribe(AUDIO, "audio/webm", "auto")
+    body = requests[0].content.decode("utf-8", errors="replace")
+    assert 'name="language"' not in body  # nothing forced
+    assert "Campus helpdesk: placements" in body  # domain words only, no language nudge
+    assert len(requests) == 1
+    assert (result.language, result.detected_language, result.text) == ("auto", "hindi", "मुझे प्लेसमेंट के बारे में बताओ")
+
+
+def test_auto_retries_as_hindi_when_whisper_answers_in_urdu_script():
+    answers = [verbose("مجھے پلیسمنٹ کے بارے میں بتاؤ", language="urdu"), verbose("मुझे प्लेसमेंट के बारे में बताओ", language="hindi")]
+    stt, requests, _ = make_stt(lambda r: httpx.Response(200, json=answers.pop(0)))
+    result = stt.transcribe(AUDIO, "audio/webm", "auto")
+    assert len(requests) == 2
+    retry = requests[1].content.decode("utf-8", errors="replace")
+    assert 'name="language"\r\n\r\nhi' in retry
+    assert result.text == "मुझे प्लेसमेंट के बारे में बताओ" and result.detected_language == "hindi"
+
+
+def test_fixed_language_never_retries():
+    stt, requests, _ = make_stt(lambda r: httpx.Response(200, json=verbose("مجھے", language="urdu")))
+    stt.transcribe(AUDIO, "audio/webm", "hinglish")
+    assert len(requests) == 1
+
+
+def test_stt_endpoint_defaults_to_auto(whisper_app):
+    whisper_app.state.stt = FakeSTT(Transcript(text="hello", confidence="high", language="auto"))
+    with TestClient(whisper_app) as client:
+        response = client.post("/api/stt", content=AUDIO, headers={"Content-Type": "audio/webm"})
+    assert response.status_code == 200
+    assert response.json()["language"] == "auto"
+    assert whisper_app.state.stt.calls == [(len(AUDIO), "audio/webm", "auto")]

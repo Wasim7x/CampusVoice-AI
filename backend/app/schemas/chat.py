@@ -40,7 +40,12 @@ class ChatResponse(BaseModel):
     reply: str
     # "mock" when LLM_PROVIDER=mock (placeholder replies), "agent" when a real LLM answered.
     source: Literal["mock", "agent"]
+    # The language Mira replied in, detected from the student's latest message (services/language.py).
     language: Literal["en", "hi", "hinglish"]
+    # Why: "request" (the student asked, e.g. "Hindi mein samjhao"), "script" (Devanagari),
+    # "words" (Hindi / English word evidence), "context" (too short to tell: the conversation's
+    # language was kept) or "default" (nothing to go on yet: English).
+    language_reason: Literal["request", "script", "words", "context", "default"] = "words"
     events: list[ToolEvent] = []
     # The reply prepared for reading aloud (no markdown, URLs, JSON or emoji; ticket IDs spelled out).
     # The browser speaks this; "reply" is what is shown. Empty when there is nothing to say.

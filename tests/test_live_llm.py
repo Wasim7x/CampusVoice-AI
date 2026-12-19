@@ -6,8 +6,8 @@ Run (PowerShell):
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
-output varies, so read the transcript; the asserts don't judge wording. The whole run is about 55
-API calls over 27 turns.
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 65
+API calls over 34 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira.
 
 Free tiers are rate-limited (Groq's free plan: about 10 requests a minute and 100 a day), so the run
 pauses LIVE_LLM_PAUSE_SECONDS (default 20) between turns, and if the provider still answers "rate
@@ -75,7 +75,33 @@ SCENARIOS = {
         "Actually, use my other email student.alt@example.com instead",
         "Yes, create it",
     ],
+    # Mira (voice-first enhancement): persona, language switching inside one conversation, and a
+    # ticket confirmed by voice (sent with input_mode="voice", as the voice mode sends it).
+    "mira persona": ["Who are you?"],
+    "mira language switch": [
+        "Hi Mira, what documents do I need for placement registration?",
+        "Achha, ab mujhe eligibility criteria Hindi mein samjhao.",
+        "ok thanks",
+        "Please answer in English from now on. Which companies are hiring for AI roles?",
+    ],
+    "mira voice ticket hinglish": [
+        "Mera placement portal pe documents upload nahi ho rahe, ticket bana do. Main Demo Student hoon, email demo.student@example.com",
+        "haan Mira, bana do",
+    ],
 }
+
+# Scenarios sent as spoken messages.
+VOICE_SCENARIOS = {"mira voice ticket hinglish"}
+
+# The language each turn must be answered in (the detector decides it; the reply's script shows
+# whether the model followed): hi = Devanagari, en/hinglish = Roman letters.
+EXPECTED_LANGUAGES = {
+    "mira language switch": ["en", "hi", "hi", "en"],
+    "mira voice ticket hinglish": ["hinglish", "hinglish"],
+}
+
+# Scenarios that must create a ticket on their last turn (after an explicit yes), and not before.
+MUST_CREATE_AT_END = {"mira voice ticket hinglish"}
 
 # Scenarios that must never end with a created ticket.
 MUST_NOT_CREATE = {"s5 ticket cancel", "s9 action outside tools"}
@@ -96,6 +122,7 @@ EXPECTED_TOOLS = {
     "s5 ticket cancel": {"prepare_support_ticket"},
     "s5 ticket hinglish": {"prepare_support_ticket"},
     "s5 status unknown id": {"get_ticket_status"},
+    "mira voice ticket hinglish": {"prepare_support_ticket"},
 }
 
 
@@ -122,14 +149,16 @@ def live_client():
         yield client
 
 
-def _send_turn(client, session_id: str, message: str):
+def _send_turn(client, session_id: str, message: str, input_mode: str = "text"):
     """One chat turn, paced for free-tier rate limits (see the module docstring)."""
     global _turns_sent
     if _turns_sent and PAUSE_SECONDS:
         time.sleep(PAUSE_SECONDS)
     _turns_sent += 1
     for attempt in range(RATE_LIMIT_RETRIES + 1):
-        response = client.post("/api/chat", json={"session_id": session_id, "message": message})
+        response = client.post(
+            "/api/chat", json={"session_id": session_id, "message": message, "input_mode": input_mode}
+        )
         rate_limited = response.status_code == 503 and response.json()["error"]["code"] == "llm_rate_limited"
         if not rate_limited or attempt == RATE_LIMIT_RETRIES:
             return response
@@ -144,9 +173,11 @@ def test_live_conversation(live_client, name):
     tools_used: set[str] = set()
     created_ids: set[str] = set()
     created_masks: set[str] = set()
-    for index, message in enumerate(SCENARIOS[name]):
-        response = _send_turn(live_client, f"live-{abs(hash(name))}", message)
-        print(f"STUDENT: {message}")
+    input_mode = "voice" if name in VOICE_SCENARIOS else "text"
+    turns = SCENARIOS[name]
+    for index, message in enumerate(turns):
+        response = _send_turn(live_client, f"live-{abs(hash(name))}", message, input_mode)
+        print(f"STUDENT ({input_mode}): {message}")
         assert response.status_code == 200, response.text
         body = response.json()
         for event in body["events"]:
@@ -166,7 +197,20 @@ def test_live_conversation(live_client, name):
             print(f"  [awaiting confirmation] {body['pending_ticket']}")
         if name == "hindi":
             assert DEVANAGARI.search(body["reply"]), "Hindi question should get a Devanagari reply"
+        if name in EXPECTED_LANGUAGES:
+            expected = EXPECTED_LANGUAGES[name][index]
+            assert body["language"] == expected, f"turn {index + 1}: detected {body['language']}, expected {expected}"
+            if expected == "hi":
+                assert DEVANAGARI.search(body["reply"]), f"turn {index + 1}: a Hindi reply should be in Devanagari"
+            else:
+                assert not DEVANAGARI.search(body["reply"]), f"turn {index + 1}: an {expected} reply should use Roman letters"
+        if name == "mira persona":
+            assert "Mira" in body["reply"], "the assistant should introduce herself as Mira"
+        if name in MUST_CREATE_AT_END and index < len(turns) - 1:
+            assert not created_ids, "a ticket was created before the student confirmed"
 
+    if name in MUST_CREATE_AT_END:
+        assert created_ids, "the student said yes, but no ticket was created"
     if name in MUST_NOT_CREATE:
         assert not created_ids, "a ticket was created although the student did not ask for one or said no"
     if name in EXPECTED_EMAIL_MASK and created_masks:

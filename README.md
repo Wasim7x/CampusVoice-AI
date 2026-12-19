@@ -1,13 +1,21 @@
-# CampusConnect: AI Campus Helpdesk Voice Agent
+# Mira: CampusConnect's Voice-First AI Campus Assistant
 
-CampusConnect is a multilingual (English, Hindi, Hinglish) voice assistant for college students.
-It answers placement questions from a curated knowledge base, raises support tickets after the
-student confirms them, and speaks its answers back.
+Mira is the AI assistant of CampusConnect, a multilingual campus helpdesk for college students.
+Students talk to her, or type, in English, Hindi or Hinglish. She answers placement questions from a
+curated knowledge base, raises support tickets after the student confirms them, and speaks her
+answers back. Voice and text chat are two ways into **one conversation**: switching between them
+keeps the history, the language and any ticket in progress.
 
-> **Status: complete prototype.** All features are built and tested: 396 automated tests, browser
-> checks, and 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20). **Testing by another real
-> person is still pending.** All placement data is **demo data**: the companies are fictional.
-> Without an API key, the app runs in **mock mode**.
+> **Status: complete prototype, extended with the voice-first Mira experience.**
+> - 470 automated pytest tests. Three of them run 48 JavaScript unit tests of the voice loop.
+> - 110 headless browser checks, with simulated speech.
+> - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
+> - 3 live Mira scenarios. One of them found a language bug, which was fixed; see
+>   [Testing](docs/TESTING.md).
+>
+> **Testing by a real person, with a real microphone and speakers, is still pending.** All
+> placement data is **demo data**: the companies are fictional. Without an API key, the app runs in
+> **mock mode**.
 
 **Documentation:**
 [Architecture](docs/ARCHITECTURE.md) ·
@@ -37,23 +45,26 @@ student confirms them, and speaks its answers back.
 - [Running the tests](#running-the-tests)
 - [Known limitations](#known-limitations)
 - [Using the app](#using-the-app)
-- [Voice input (speech-to-text)](#voice-input-speech-to-text)
+- [Talking to Mira (voice conversation)](#talking-to-mira-voice-conversation)
+- [Languages](#languages)
+- [Dictation and speech recognition engines](#dictation-and-speech-recognition-engines)
 - [Spoken replies (text-to-speech)](#spoken-replies-text-to-speech)
 - [Data notice](#data-notice)
 
 ## Project overview
 
-A student opens CampusConnect in the browser and asks a question by speaking or typing, for
-example "2027 batch ke liye AI wali internship batao". An LLM agent then:
+A student opens CampusConnect in the browser and Mira greets them, out loud when the browser
+allows it. They can talk to her hands-free or continue in text chat. For example, they might say
+"2027 batch ke liye AI wali internship batao". The LLM agent behind Mira then:
 
 1. searches the placement records through a validated tool;
 2. answers in the student's language, showing the records it used and saying they are demo data;
-3. reads the answer aloud.
+3. speaks the answer, and in a voice conversation listens for the next question.
 
 If the student has a problem, such as an error on the placement registration page, the agent
 collects their details, reads them back and asks for confirmation. It creates a support ticket
-only after a clear yes. That check is enforced in code. The student gets a ticket ID they can look
-up later.
+only after a clear yes, spoken or typed. That check is enforced in code. The student gets a ticket
+ID they can look up later.
 
 ## Problem statement
 
@@ -69,8 +80,11 @@ honest about what it does and does not know.
 
 | Feature | How it works |
 |---|---|
-| Voice input | Browser speech recognition (default) or Groq Whisper (optional). The transcript goes into the box to check and edit before sending |
-| Multilingual | English, Hindi (Devanagari) and Hinglish (Roman script). The reply language follows the student's message |
+| Voice conversation | Hands-free and turn-based. Mira listens, ends the student's turn after a short pause, answers, speaks and listens again. A tap, or optionally the student's voice, interrupts her. Built on the browser's speech recognition and speech synthesis: it is not a streaming speech-to-speech model |
+| Welcome screen | Mira introduces herself. If the browser blocks audio until a click, the main button becomes **Start conversation** and she speaks after the click |
+| One conversation, two modes | Voice and text share the session, history, agent, tools and confirmation rules. Switching modes at any time keeps the context |
+| Multilingual | English, Hindi (Devanagari) and Hinglish (Roman script), detected automatically for every message. Requests such as "Hindi mein samjhao" are followed, and short replies such as "ok" keep the conversation's language. No language menu to set |
+| Speech recognition | The browser's (default), or Groq Whisper (optional; detects the language from the audio). In text chat, dictation fills the box to check and edit before sending |
 | AI conversation | Groq or Gemini through their OpenAI-compatible APIs, with conversation memory per browser session |
 | Placement retrieval | Structured, filtered search over validated JSON records, using tools. No vector database |
 | Safe information | The model must answer from tool results. Every record is labelled verified or **DEMO DATA**. Unknown facts get "no verified information" |
@@ -78,11 +92,11 @@ honest about what it does and does not know.
 | Ticket creation | Stored in SQLite through the SQLAlchemy ORM. IDs look like `CC-7K4M2Q`. Repeats within 10 minutes are caught as duplicates |
 | User confirmation | Enforced in code: a draft, an earlier turn and a clear yes (word lists for English, Hindi and Hinglish) |
 | Ticket lookup | Through the agent, or directly with the **Check a ticket** form (no AI involved). The name is never shown and the email is masked |
-| Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server |
+| Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server, with a voice chosen for the reply's language (Mira prefers a female voice in each). A missing Hindi voice gives a notice, not a crash |
 | Text fallback | Text is always shown first. Typing always works. Without speech support, the voice controls explain why they are off |
-| Error handling | Friendly messages for provider, rate-limit, microphone, network and database failures. No keys or stack traces reach the page |
+| Error handling | Friendly messages for provider, rate-limit, microphone, network and database failures. No keys or stack traces reach the page. A voice conversation pauses rather than loop when the microphone is blocked, nothing is heard, or the AI service keeps failing |
 | Live progress | The page shows the real step ("Searching placement records…", "Creating your support ticket…") as the server reports it |
-| Responsive UI | Works on desktop and phone-sized screens, with keyboard shortcuts (Enter, Shift + Enter, Esc) |
+| Responsive, accessible UI | Desktop, tablet and phone layouts. Keyboard shortcuts (Enter, Shift + Enter, Esc). Every control has a screen-reader name, Hindi text is language-tagged, and reduced motion is respected |
 
 ## Technology stack
 
@@ -93,14 +107,15 @@ honest about what it does and does not know.
 | LLM | Groq (`openai/gpt-oss-120b` recommended) or Gemini, through one httpx client for OpenAI-compatible APIs; mock mode without a key |
 | Speech-to-text | Web Speech API in the browser, or Groq Whisper through `/api/stt` |
 | Text-to-speech | The browser's `speechSynthesis` |
+| Voice loop | A small state machine (`conversation.js`) plus a Web Audio level monitor for voice interruption; no extra libraries |
 | Frontend | Plain HTML, CSS and JavaScript modules, served by FastAPI (no build step) |
-| Tests | pytest with a scripted fake LLM and a mock HTTP transport; optional live-LLM scenarios |
+| Tests | pytest with a scripted fake LLM and a mock HTTP transport; JavaScript unit tests with Node's built-in runner; optional browser checks and live-LLM scenarios |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    B["Browser<br/>chat page, mic, speech"] -- "HTTP (JSON / NDJSON)" --> API["FastAPI routes"]
+    B["Browser<br/>welcome, voice loop, text chat"] -- "HTTP (JSON / NDJSON)" --> API["FastAPI routes"]
     API --> AG["Agent loop"]
     AG <--> LLM["LLM provider<br/>(Groq / Gemini)"]
     AG --> REG["Tool registry<br/>(validation)"]
@@ -114,8 +129,11 @@ flowchart LR
   schemas to the LLM.
 - When the LLM asks for a tool, the registry validates the call and runs it. The result goes back
   to the LLM, which writes the answer.
-- The reply comes back with a speakable copy (`speech_text`) and the tool events. The page builds
-  the sources list and ticket cards from those events.
+- The reply comes back with a speakable copy (`speech_text`), the detected language and the tool
+  events. The page builds the sources list and ticket cards from those events.
+- Voice mode is a loop in the browser (`frontend/js/conversation.js`): listen, then send the words
+  to the **same** `/api/chat/stream` with `input_mode: "voice"`, then speak the reply and listen
+  again. There is no second agent for voice.
 
 See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the full design, with diagrams of a chat
 turn, placement retrieval, ticket confirmation and the speech flow.
@@ -141,13 +159,17 @@ backend/
 frontend/
   index.html     the page (served at /)
   css/style.css
-  js/            app.js page controller · api.js server calls (incl. the progress stream) ·
-                 cards.js ticket cards and sources · format.js safe formatting of answers ·
-                 stt.js microphone and speech recognition · tts.js spoken replies
+  js/            app.js page controller (welcome, voice and text views) · api.js server calls
+                 (incl. the progress stream) · conversation.js voice turn-taking loop ·
+                 mic-monitor.js microphone level and voice interruption · cards.js ticket cards
+                 and sources · format.js safe formatting of answers · stt.js speech recognition ·
+                 tts.js spoken replies
 data/            placement_records.json and faqs.json (DEMO DATA); campusconnect.db is created
                  here at runtime (git-ignored)
 scripts/         validate_data.py: check the knowledge files
 tests/           pytest suite (fakes.py holds the scripted fake LLM)
+  js/            JavaScript unit tests (node --test), run by tests/test_frontend_js.py
+  browser/       optional headless browser checks (Playwright, simulated speech)
 docs/            architecture, testing, limitations, demo script, interview prep, submission
                  note, tester guide and feedback form
 .env.example     every setting, with comments (copy to .env)
@@ -157,7 +179,8 @@ docs/            architecture, testing, limitations, demo script, interview prep
 
 You need **Python 3.14**. The dependencies in `backend/requirements*.txt` are pinned to versions
 verified on 3.14; other Python versions have not been tested. Git is optional (you can download the
-ZIP instead), and Node.js is not needed.
+ZIP instead). Node.js is not needed to run the app. If Node 18+ is installed, the test suite also
+runs the JavaScript unit tests; otherwise they are skipped.
 
 Windows (PowerShell), from the project folder:
 
@@ -259,9 +282,11 @@ two calls. When a rate limit is hit, the app waits as long as the provider asks,
 and tries once more. If it is still limited, the student sees "too many requests, please wait a
 few seconds".
 
-**Optional live check.** This makes about 55 real API calls and prints each conversation, the tools
-used and any ticket awaiting confirmation. It pauses between turns to stay within free-tier limits,
-so it takes about 10 minutes; set `LIVE_LLM_PAUSE_SECONDS=0` on a paid plan:
+**Optional live check.** This makes about 65 real API calls and prints each conversation, the tools
+used and any ticket awaiting confirmation. Add `-k mira` to run only the three Mira scenarios
+(persona, language switching, a ticket confirmed by voice), which is about 12 calls. It pauses
+between turns to stay within free-tier limits, so the full run takes over 10 minutes; set
+`LIVE_LLM_PAUSE_SECONDS=0` on a paid plan:
 
 ```powershell
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
@@ -275,7 +300,9 @@ $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -
 | Optional | `STT_PROVIDER=groq_whisper` plus `GROQ_API_KEY` (the same key as the LLM). Works in any browser that can record audio | n/a |
 
 If Whisper is selected but has no key, the page falls back to the browser engine. Details are in
-[Voice input](#voice-input-speech-to-text) and [Spoken replies](#spoken-replies-text-to-speech).
+[Talking to Mira](#talking-to-mira-voice-conversation),
+[Dictation and speech recognition engines](#dictation-and-speech-recognition-engines) and
+[Spoken replies](#spoken-replies-text-to-speech).
 
 ## Adding placement records
 
@@ -391,10 +418,10 @@ schemas are at `/docs`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | Server, database, LLM and STT status (never key values) |
-| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice` |
+| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default` |
 | POST | `/api/chat/stream` | The same turn as newline-delimited JSON. A `{"type": "tool", "tool": ...}` line is sent as each tool starts, then `{"type": "result", "data": ...}` (the same body as `/api/chat`) or `{"type": "error", ...}`. The page uses this one |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation and any ticket draft (used by "Clear chat") |
-| POST | `/api/stt?language=en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. Only when `STT_PROVIDER=groq_whisper` |
+| POST | `/api/stt?language=auto\|en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. `auto` (the default) lets Whisper detect the language. Only when `STT_PROVIDER=groq_whisper` |
 | POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat |
 | GET | `/api/tickets/{ticket_id}` | Ticket status: no name, masked email. The ID's case and dash are optional |
 | GET | `/api/placements` | Read-only placement search with the same filters the agent uses |
@@ -429,13 +456,19 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 396 tests, about 5 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 470 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
+node --test tests/js/                              # only the JavaScript unit tests (Node 18+)
 ```
 
 Tests use an in-memory or temporary database and never touch `data/campusconnect.db`. Agent tests
 use a scripted fake LLM, including one that misbehaves on purpose, to show that the code (not just
-the prompt) stops unsafe actions.
+the prompt) stops unsafe actions. The JavaScript tests drive the voice loop with fake speech,
+microphone and chat functions. Without Node 18+, those three pytest items are skipped.
+
+The optional browser checks (`tests/browser/e2e_mira.mjs`) drive the real page in headless Chrome
+or Edge, with speech and the microphone simulated. Setup and run instructions are at the top of that
+file. They need `npm install --no-save playwright-core` and are not part of `pytest`.
 
 [docs/TESTING.md](docs/TESTING.md) has the full test matrix, the browser checks, the live-LLM
 results, the bugs fixed, and the status of real-person testing.
@@ -448,49 +481,135 @@ The most important ones:
 - **Not inventing placement facts is a prompt rule.** The code checks ticket IDs, but not every
   sentence about placements. The Sources list is the safety net.
 - **Hinglish is best effort** in language detection, speech recognition and spoken replies. Hindi
-  speech needs a Hindi voice installed in the browser.
+  speech needs a Hindi voice installed in the browser. Language detection is a scored heuristic,
+  not a trained model.
+- **Voice is turn-based, not full duplex.**
+  - Mira doesn't listen while she is thinking.
+  - The first moment of a voice interruption can be lost.
+  - On speakers, her own voice can be heard by the microphone. Interruption by voice adapts to
+    that, and a tap always works, but headphones work best.
+- **The browser's speech recognition can't detect the language from audio.** In automatic mode it
+  listens in Hindi after a Hindi reply and in Indian English otherwise. Whisper
+  (`STT_PROVIDER=groq_whisper`) detects the language from the audio.
 - **Provider dependency.** Real answers need an LLM key. Groq's free plan allows about 100 requests
   a day per model, and model choice matters (20/20 against 13/20 in the live runs).
 - **Not production-ready.**
   - There is no login and no rate limiting.
   - Sessions are kept in server memory, so they are lost on restart and limited to one process.
   - Tickets are stored in SQLite, with no staff dashboard and no notifications.
-- **Testing by another real person is still pending.** So is checking speech quality with a real
-  microphone and on other browsers.
+- **Testing by another real person is still pending.** So are real voice conversations with a
+  real microphone and speakers, Whisper, and browsers other than Chrome and Edge. The automated
+  checks simulate speech.
 
 The full list is in **[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)**.
 
 ## Using the app
 
+The page has three views. They share **one** conversation: the same session, history and chat log.
+
+| View | What it shows |
+|---|---|
+| **Welcome** | Mira introduces herself, out loud when the browser allows audio. Choose **Start talking to Mira** (or **Start conversation** if the browser needs a click first) or **Continue with text chat** |
+| **Voice** | Mira's circle, what she is doing ("Listening…", "Thinking…", "Mira is speaking"), a live caption, and **Mute mic · Mute Mira · Text chat · End**. The transcript sits beside it, or behind **Show transcript** on a phone |
+| **Text chat** | The chat, the message box with dictation, the voice-conversation button (sound-wave icon), example questions and **Check a ticket** |
+
 | On screen | What it does |
 |---|---|
-| Microphone button | Speak a question. The words appear in the box to check before sending |
+| Mira's circle (voice view) | Tap to start, to interrupt Mira while she speaks, to send now instead of waiting for a pause, or to continue after a pause |
 | Message box and send button | Type instead (Enter sends, Shift + Enter adds a line) |
-| Activity bar above the box | Shows what is happening now: "Processing your question…", "Searching placement records…", "Creating your support ticket…", "Speaking the answer…" (with Stop). The tool steps are reported live by the server, not guessed |
+| Microphone button (text chat) | Dictation: speak, then check the words in the box before sending |
+| Sound-wave button (text chat) | Switch to the voice conversation, keeping the conversation |
+| Activity bar above the box | Shows what is happening now: "Processing your question…", "Searching placement records…", "Creating your support ticket…". The tool steps are reported live by the server, not guessed. In voice mode the same steps appear under the circle |
 | **Sources** under an answer | The exact records or FAQs the answer was based on, with a Demo data / Verified badge, the source and the last-updated date |
-| Confirmation card | Shown before any ticket is created: Yes or No |
+| Confirmation card | Shown before any ticket is created: Yes or No. In a voice conversation, saying "yes" or "haan, bana do" works too |
 | Ticket created / Ticket status cards | Built from the database record (with a Copy button for the ID), not from the AI's wording |
 | **Check a ticket** (side panel, or the "Check ticket status" example on a phone) | Looks a ticket up directly, without the AI |
-| Voice replies on/off, Reply speed, Listen / Stop | Spoken answers (see below) |
-| Clear chat | Starts a new conversation |
+| **Settings** (header) | Speech recognition language (**Auto-detect** by default), Mira's speaking speed, reading replies aloud in text chat, and interrupting Mira by speaking. Remembered in the browser |
+| Clear chat | Starts a new conversation (not shown on the welcome screen, where there is nothing to clear) |
 
 While an answer is being prepared, Send, Clear chat, the microphone and the examples are disabled,
-so a question can't be sent twice. **Esc** cancels listening or stops speaking.
+so a question can't be sent twice. **Esc** interrupts Mira in voice mode, and cancels dictation or
+stops speaking in text chat.
 
-## Voice input (speech-to-text)
+## Talking to Mira (voice conversation)
+
+1. Press **Start talking to Mira** (or the sound-wave button in text chat). The browser asks for the
+   microphone the first time.
+2. Speak. When you pause for about a second and a half, your turn ends: there is no Send button.
+3. Mira thinks (the circle spins, with the live step underneath), answers on screen and speaks.
+   Then she listens again.
+4. Interrupt her at any time by tapping the circle, or by starting to talk. Interrupting by voice
+   works best with headphones, can be turned off in Settings, and is not used on phones (a tap works
+   everywhere).
+5. Press **Text chat** to continue typing in the same conversation, or **End** to stop the
+   microphone.
+
+A spoken message goes through **the same agent, tools and safety rules as a typed one.** The only
+difference is `input_mode: "voice"`, which adds to the system prompt:
+- the text may contain recognition mistakes, so the model should ask the student to repeat or type
+  anything unclear;
+- spoken emails such as "name dot surname at gmail dot com" must be turned into an address and read
+  back;
+- answers should be short and spoken-style, with one question at a time.
+
+A ticket is created only after a clear yes, whether spoken or typed, by the same check in code.
+
+What the voice loop handles:
+
+| Situation | What Mira does |
+|---|---|
+| Browser blocks audio on page load | The welcome screen says so, and **Start conversation** plays her welcome after the click |
+| Microphone blocked | Explained on the welcome screen before starting, where the browser can report it. If it happens mid-way, voice stops and **Switch to text chat** is offered |
+| Nothing heard twice | Pauses ("tap the circle when you want to talk") instead of listening forever |
+| Recognition or network failure twice | Pauses with the error and a **Try again** button |
+| AI service fails twice in a row | Pauses with the error and **Try again**, instead of asking the student to keep talking |
+| Tab goes to the background | Stops listening and pauses, so no microphone is left open unnoticed |
+| Student talks for over 60 seconds | Recording stops, and a note says the end may be missing |
+| No voice for the reply's language (often Hindi) | The reply stays on screen with a note; the conversation continues |
+| Mute mic / Mute Mira | The microphone is really released, not just ignored / replies stay on screen only |
+
+The level meter that animates the circle and detects interruption measures loudness only. It does
+not record, and nothing from it is uploaded.
+
+## Languages
+
+Mira replies in the language of the student's latest message: English, Hindi (Devanagari) or
+Hinglish (Hindi in Roman letters, mixed with English). The server decides the language for every
+message before the model is called (`backend/app/services/language.py`) and tells the model in the
+system prompt. That decision considers:
+
+- **Explicit requests** come first: "Achha, ab mujhe eligibility criteria Hindi mein samjhao." gives
+  Hindi; "Please answer in English from now on" gives English.
+- **The script:** mostly Devanagari letters mean Hindi.
+- **Weighted evidence, not a single keyword list:**
+  - Hindi function words and verb endings, sentence-final verbs and postpositions;
+  - against English function words;
+  - names, emails, IDs and campus terms (CGPA, batch, internship) count for neither.
+- **Context:** a short or neutral message ("ok", "yes", a ticket ID) keeps the conversation's
+  language. The previous language is only a fallback and never overrides a message that clearly
+  shows a new one.
+
+The response's `language_reason` (`request`, `script`, `words`, `context`, `default`) shows which rule
+decided.
+
+Speech follows the language:
+- **Recognition:** in **Auto-detect** mode the browser's recognizer listens in Hindi (`hi-IN`) after
+  a Hindi reply, and otherwise in Indian English (`en-IN`), which writes Hinglish in Roman letters as
+  students type it. Whisper detects the language from the audio. A fixed language can be chosen in
+  Settings if speech is often misheard.
+- **Spoken replies:** the voice is chosen for the reply's language (see below).
+
+## Dictation and speech recognition engines
+
+In text chat, the microphone button is **dictation**: the words go into the message box to check
+and correct before sending. Nothing is sent automatically. This is the better choice for details
+such as email addresses.
 
 1. Click the microphone and speak.
 2. Click it again, or press **Done**, when you finish. You can also just stop talking.
-3. The words appear in the message box. **Check and correct them before sending.** Nothing is sent
-   automatically.
+3. **Check and correct the words, then send.** **Esc** or **Cancel** throws the recording away.
 
-- Use the language selector under the box to choose English, हिन्दी (Hindi) or Hinglish.
-- **Esc** or **Cancel** throws the recording away.
-
-A spoken question goes through **the same agent, tools and safety rules as a typed one.** The only
-difference is `input_mode: "voice"`, which adds one line to the system prompt: the text may contain
-recognition mistakes, so the model should ask the student to repeat or type if it is unclear, and
-should read spoken emails such as "name dot surname at gmail dot com" carefully.
+Both dictation and the voice conversation use one of these engines:
 
 | | Browser (default) | Groq Whisper (optional) |
 |---|---|---|
@@ -498,7 +617,7 @@ should read spoken emails such as "name dot surname at gmail dot com" carefully.
 | Cost or key | None | Groq free tier (rate-limited), the same key as the LLM |
 | Browsers | Chrome and Edge (Safari partly, Firefox not at all) | Any browser that can record audio (`MediaRecorder`) |
 | Where the audio goes | The browser maker's speech service (Google for Chrome, Microsoft for Edge) | Recorded in the browser, sent to this server, then to Groq. Not stored |
-| Languages | `en-IN` and `hi-IN`; Hinglish uses `en-IN` | `en` and `hi`; for Hinglish, Whisper detects the language, with a hint to write Hindi in Roman script |
+| Languages | `en-IN` and `hi-IN`, chosen from the conversation's language (Hinglish uses `en-IN`) | Detected from the audio (`auto`). A result in Urdu script is retried as Hindi. A fixed language can be set |
 | Quality signal | The browser's confidence score, when it gives one | Whisper's `no_speech_prob`, `avg_logprob` and `compression_ratio` |
 
 What it handles:
@@ -507,9 +626,9 @@ What it handles:
 - **Silence.** After about 8–10 seconds with nothing heard, it stops and says so. The Whisper
   engine never uploads a silent recording.
 - **Poor quality.** A low-confidence result, or a known Whisper "phantom" phrase such as "Thank
-  you for watching", is still put in the box, with a warning to check it, repeat it or type.
-- **Long input.** Recordings stop at 60 seconds. Transcripts are cut to the 1,000-character message
-  limit, with a note.
+  you for watching", comes with a warning to check it, repeat it or type.
+- **Long input.** Recordings stop at 60 seconds, with a note. Transcripts are cut to the
+  1,000-character message limit, with a note.
 - **Recognition or network failure.** A plain message appears, and the microphone is ready to try
   again.
 
@@ -518,32 +637,37 @@ Limitations:
 - **Hinglish recognition is best effort.** Neither engine has a Hinglish mode, so expect mixed
   scripts.
 - The browser engine needs an internet connection.
-- Company names and email addresses are the most common mistakes, so always check them before
-  sending.
+- Company names and email addresses are the most common mistakes. Check them, or type them.
 
 ### Manual voice checklist
 
-The automated tests use simulated speech. Recognition quality can only be judged with a real
-microphone. Try these in Chrome at http://localhost:8000:
+The automated tests simulate speech. Recognition quality, echo and voices can only be judged with a
+real microphone and speakers. Try these in Chrome or Edge at http://localhost:8000:
 
 | Try | Expected |
 |---|---|
-| English: "Show AI internships for the 2027 batch" | Transcript in the box; sending gives the same answer as typing it |
-| Hindi (selector on हिन्दी): "प्लेसमेंट के लिए कौन से दस्तावेज़ चाहिए?" | Devanagari transcript; reply in Hindi |
-| Hinglish: "2027 batch ke liye AI internship batao" | Usable transcript (the script may vary); edit it if needed |
-| Speak with a fan or music in the background | A transcript, possibly with a "please check" warning |
-| Click the mic and stay silent | "I didn't hear anything…" after about 10 seconds |
-| Block the microphone in the address bar, then click the mic | "Microphone permission is required…" |
-| Talk for over a minute | Stops at 60 seconds and keeps what was heard |
-| Turn off Wi-Fi and use the browser engine | "Speech recognition couldn't reach its service…" |
+| Open the page for the first time | Mira's welcome is spoken, or **Start conversation** with a note if the browser blocks audio |
+| Start a voice conversation: "Show AI internships for the 2027 batch", then pause | After about 1.5 s of silence Mira answers aloud, then listens again |
+| "Achha, ab mujhe eligibility criteria Hindi mein samjhao." | The reply is in Hindi (Devanagari), read by a Hindi voice, or a "No Hindi voice" note |
+| Then ask a question in Hindi | Recognized in Hindi: the recognizer switched to `hi-IN` |
+| "ok thanks" | Still answered in Hindi |
+| Tap the circle while Mira speaks (or start talking, with headphones) | She stops at once and listens |
+| Ask to raise a ticket, give your details, then say "haan, bana do" | Ticket created only after the yes. "Yes but change my email" is not taken as a yes |
+| Stay silent twice | Pauses: "tap the circle when you want to talk" |
+| Press **Text chat** and type a follow-up | Same conversation, same language, same draft ticket |
+| Switch to another tab while Mira listens | It pauses; tap the circle to continue |
+| Block the microphone in the address bar, then reload | The welcome screen explains it before you start |
+| Turn off Wi-Fi (browser engine) | A plain message; after two failures it pauses with **Try again** |
+| In text chat, dictate "my email is test dot student at example dot com" | Transcript in the box to correct before sending |
 
 ## Spoken replies (text-to-speech)
 
-Answers are read aloud as they arrive. It works like this:
-- Every answer has a **Listen / Stop** button, and **Esc** stops playback.
-- **Voice replies** in the header turns automatic reading on or off.
-- **Reply speed** under the message box offers Slow, Normal or Fast.
-- Both settings are remembered in the browser.
+It works like this:
+- **In a voice conversation** Mira speaks every reply. **Mute Mira** keeps replies on screen only.
+- **In text chat** replies are silent by default. Every answer has a **Listen / Stop** button, and
+  **Read replies aloud in text chat** in Settings turns automatic reading on.
+- **Mira's speaking speed** in Settings offers Slow, Normal or Fast. Settings are remembered in the
+  browser.
 - **The text always comes first.** If speech fails, the text stays and a short note explains why.
 - Only answers are spoken, never error notices.
 
@@ -566,6 +690,8 @@ Voices are chosen by reply language:
 - **Hindi:** a `hi-IN` voice. If no Hindi voice is installed, the page shows a note instead of
   reading Hindi with an English voice.
 - **Hinglish:** Indian English, then Hindi.
+- Among equally good voices, a female voice is preferred, so Mira sounds like one person.
+  Language and quality always come first.
 
 Available voices depend on the browser and the operating system:
 - Edge has natural online voices, including Hindi.
@@ -578,14 +704,13 @@ Try these in Chrome or Edge at http://localhost:8000, with sound on:
 
 | Try | Expected |
 |---|---|
-| Ask anything in English | The answer appears, then is read aloud. The button shows **Stop** while speaking |
+| Ask anything in a voice conversation | The answer appears, then is read aloud while the circle pulses |
 | Ask in Hindi (Devanagari) | Read by a Hindi voice, or a "No Hindi voice" note if none is installed |
 | Ask in Hinglish | Read by an Indian English voice (pronunciation is best effort) |
 | A long answer | About a minute is read, then "the rest is on screen", with no cut-off mid-sentence |
-| Press **Stop**, then **Listen** | Stops at once; Listen plays it again from the start |
-| Press the microphone while it speaks | Speech stops before listening starts |
-| Set Reply speed to Slow | The next answer is read more slowly |
-| Turn **Voice replies** off | New answers are silent; Listen still works |
+| In text chat, press **Listen**, then **Stop** | Starts reading; stops at once |
+| Set Mira's speaking speed to Slow | The next answer is read more slowly |
+| Turn on **Read replies aloud in text chat** | New text-chat answers are read automatically |
 
 ## Data notice
 

@@ -11,7 +11,8 @@
 // - A speech engine can fail without any event, so playback that never starts counts as a failure.
 // - Some browsers keep talking after a page reload, so speech is cancelled on load and on leaving.
 
-const synth = window.speechSynthesis;
+// Guarded so this module can also be imported by the Node unit tests (no window there).
+const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
 export const ttsSupported = Boolean(synth && window.SpeechSynthesisUtterance);
 
 export const SPEEDS = { slow: 0.85, normal: 1, fast: 1.2 };
@@ -27,6 +28,10 @@ const VOICE_PREFERENCES = {
   en: ["en-in", "en-gb", "en-us", "en"],
 };
 const QUALITY_HINT = /natural|neural|online|google|premium|enhanced/i;
+// Mira is one persona, so when several equally good voices fit, prefer a female voice so she
+// sounds like the same person in each language. Language and quality always come first.
+const PERSONA_HINT = /female|woman|heera|kalpana|neerja|swara|zira|aria|jenny|sonia|libby|ava|samantha|lekha|veena|google (?:us english|हिन्दी|हिंदी)/i;
+const OTHER_PERSONA_HINT = /\bmale\b|ravi|hemant|prabhat|madhur|david|mark|guy|rishi|daniel/i;
 
 export class SpeechError extends Error {
   constructor(code, message) {
@@ -41,6 +46,7 @@ const MESSAGES = {
     "No Hindi voice is installed in this browser, so this answer is text only. Microsoft Edge includes Hindi voices; on Windows you can also add the Hindi speech pack.",
   "no-voice": "No voice for this language is available in this browser, so this answer is text only.",
   "not-allowed": "The browser blocked audio. Press Listen on the answer to hear it.",
+  "not-started": "The voice didn't start. The answer is shown above; press Listen to try again.",
   network: "The voice needs an internet connection. The answer is shown above.",
   failed: "Couldn't play the spoken answer. The answer is shown above.",
 };
@@ -62,6 +68,7 @@ function refreshVoices() {
 
 if (ttsSupported) {
   refreshVoices();
+  // (Node tests have no speech engine, so nothing below runs there.)
   if (synth.addEventListener) synth.addEventListener("voiceschanged", refreshVoices);
   else synth.onvoiceschanged = refreshVoices;
   synth.cancel(); // stop anything still playing from before a reload
@@ -86,7 +93,9 @@ export function pickVoice(voiceList, kind) {
     // "en-in" must match exactly; a bare "en" matches any English voice.
     const rank = preferences.findIndex((p) => tag === p || (!p.includes("-") && tag.startsWith(`${p}-`)));
     if (rank === -1) continue;
-    const score = rank * 10 - (QUALITY_HINT.test(voice.name) ? 2 : 0) - (voice.default ? 1 : 0);
+    const name = String(voice.name || "");
+    const persona = PERSONA_HINT.test(name) ? -1 : OTHER_PERSONA_HINT.test(name) ? 1 : 0;
+    const score = rank * 10 - (QUALITY_HINT.test(name) ? 3 : 0) + persona - (voice.default ? 0.5 : 0);
     if (score < bestScore) {
       best = voice;
       bestScore = score;
@@ -143,12 +152,23 @@ export function stopSpeaking() {
   else if (ttsSupported && (synth.speaking || synth.pending)) synth.cancel();
 }
 
+/** True when an installed voice can read this kind of text ("hi" | "en" | "hinglish"). */
+export function hasVoiceFor(kind) {
+  if (!ttsSupported) return false;
+  refreshVoices();
+  return voices.length === 0 || pickVoice(voices, kind) !== null; // no list yet: the default voice may work
+}
+
 /**
  * Speak `text`, replacing anything already playing.
  * Resolves { status: "done" | "stopped" | "empty" }; rejects with a SpeechError when it can't play.
- * `onStart` runs when audio actually begins.
+ * `onStart` runs when audio actually begins; `onBoundary` on each word, when the engine reports it.
+ * `startTimeoutMs` is how long to wait for audio before calling it a failure (shorter on the welcome
+ * screen, where a silent wait usually means the browser blocked autoplay).
  */
-export function speak({ id, text, language = "en", rate = SPEEDS.normal, onStart } = {}) {
+export function speak({
+  id, text, language = "en", rate = SPEEDS.normal, onStart, onBoundary, startTimeoutMs = START_TIMEOUT_MS,
+} = {}) {
   const wasPlaying = current !== null || (ttsSupported && (synth.speaking || synth.pending));
   stopSpeaking();
   if (!ttsSupported) return Promise.reject(speechError("unsupported"));
@@ -208,13 +228,16 @@ export function speak({ id, text, language = "en", rate = SPEEDS.normal, onStart
         markStarted(); // some engines skip the start event
         next();
       };
+      if (onBoundary) utterance.onboundary = (event) => { if (event.name !== "sentence") onBoundary(event); };
       utterance.onerror = (event) => {
         if (event.error === "interrupted" || event.error === "canceled") playback.finish({ status: "stopped" });
         else playback.finish(null, speechError(BROWSER_ERRORS[event.error] || "failed"));
       };
       utterances.push(utterance);
       clearTimeout(timer);
-      timer = setTimeout(() => playback.finish(null, speechError("failed")), START_TIMEOUT_MS);
+      // Only the first piece can be blocked or slow to start; later pieces get the normal wait.
+      timer = setTimeout(() => playback.finish(null, speechError(started ? "failed" : "not-started")),
+        started ? START_TIMEOUT_MS : startTimeoutMs);
       synth.speak(utterance);
     };
 

@@ -230,3 +230,7 @@ PROJECT_PLAN.md
 *.db-journal
 *.sqlite
 *.sqlite3
+
+# Optional browser checks (npm install --no-save playwright-core)
+tests/browser/node_modules/
+e2e_test.db

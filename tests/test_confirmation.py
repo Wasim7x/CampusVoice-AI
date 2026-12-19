@@ -10,6 +10,8 @@ from app.services.confirmation import classify_confirmation
     "YES", "yes, all details are correct",
     "haan bana do", "haan ji", "theek hai, kar do", "ha", "sahi hai, bana do",
     "हाँ, बना दो", "हाँ।", "जी हाँ", "ठीक है",
+    # Spoken to Mira in voice mode
+    "Yes Mira, create it", "yes Mira", "Yes, I confirm", "okay Mira go ahead",
 ])
 def test_clear_yes(text):
     assert classify_confirmation(text) == "yes"
@@ -28,6 +30,8 @@ def test_clear_no(text):
     "", "   ", "wait", "what is the category?", "yes but change my email",
     "Yes. Also, what about internships for 2027?", "my email is wrong", "hmm",
     "yes " * 13,  # too long to be a plain confirmation
+    "yes Mira but I want to change my email",  # a name doesn't make a change request a yes
+    "Mira",
 ])
 def test_anything_else_is_unclear(text):
     assert classify_confirmation(text) == "unclear"

@@ -1,0 +1,133 @@
+// Browser stubs for tests/browser/e2e_mira.mjs, injected before the page loads (page.addInitScript).
+// Not part of the app: they stand in for speech recognition, speech synthesis and the microphone.
+// Configure with window.__TEST_CONFIG__ = { blockUntilGesture, voices, mic: "deny" | "osc" | "silent", msPerWord }.
+(() => {
+  const cfg = window.__TEST_CONFIG__ || {};
+
+  // ---------- speech synthesis (silent, records what is said) ----------
+  const spoken = [];
+  window.__spoken = spoken;
+  const voices = cfg.voices || [
+    { name: "Microsoft Ravi - English (India)", lang: "en-IN", default: false, localService: true, voiceURI: "ravi" },
+    { name: "Microsoft Heera - English (India)", lang: "en-IN", default: true, localService: true, voiceURI: "heera" },
+    { name: "Microsoft Kalpana - Hindi (India)", lang: "hi-IN", default: false, localService: true, voiceURI: "kalpana" },
+  ];
+  let queue = [];
+  let current = null;
+  let timer = null;
+  const synth = {
+    speaking: false,
+    pending: false,
+    paused: false,
+    getVoices: () => voices,
+    addEventListener() {},
+    removeEventListener() {},
+    speak(u) {
+      if (cfg.blockUntilGesture && !navigator.userActivation.hasBeenActive) {
+        spoken.push({ blocked: true, text: u.text });
+        setTimeout(() => u.onerror && u.onerror({ error: "not-allowed" }), 10);
+        return;
+      }
+      queue.push(u);
+      if (!current) next();
+    },
+    cancel() {
+      const all = [current, ...queue].filter(Boolean);
+      queue = [];
+      clearTimeout(timer);
+      current = null;
+      synth.speaking = false;
+      all.forEach((u, i) => u.onerror && u.onerror({ error: i === 0 ? "interrupted" : "canceled" }));
+    },
+    pause() {},
+    resume() {},
+  };
+  function next() {
+    current = queue.shift();
+    if (!current) { synth.speaking = false; return; }
+    synth.speaking = true;
+    const u = current;
+    spoken.push({ text: u.text, lang: u.lang, voice: u.voice && u.voice.name, at: Date.now() });
+    setTimeout(() => {
+      if (current !== u) return;
+      u.onstart && u.onstart({});
+      const words = u.text.split(/\s+/);
+      const per = cfg.msPerWord || 60;
+      words.forEach((w, i) => setTimeout(() => { if (current === u && u.onboundary) u.onboundary({ name: "word", charIndex: i }); }, i * per));
+      timer = setTimeout(() => {
+        if (current !== u) return;
+        current = null;
+        u.onend && u.onend({});
+        if (!current) next(); // the end handler may already have started the next chunk
+      }, Math.max(200, per * words.length));
+    }, 30);
+  }
+  Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
+  // Chrome's real utterance only accepts real SpeechSynthesisVoice objects, so it is replaced too.
+  window.SpeechSynthesisUtterance = class FakeUtterance {
+    constructor(text) { this.text = text; this.lang = ""; this.voice = null; this.rate = 1; this.pitch = 1; this.volume = 1; }
+  };
+
+  // ---------- speech recognition (scripted by the test) ----------
+  window.__utterances = [];
+  window.__recStarts = [];
+  class FakeRecognition {
+    constructor() { this.lang = ""; this._ended = true; }
+    start() {
+      window.__recStarts.push({ lang: this.lang, at: Date.now() });
+      this._ended = false;
+      const step = window.__utterances.shift();
+      setTimeout(() => {
+        if (this._ended) return;
+        if (step === undefined || step === null) { this._error("no-speech"); this._end(); return; }
+        if (typeof step === "object" && step.error) { this._error(step.error); this._end(); return; }
+        const text = typeof step === "string" ? step : step.text;
+        this._result(text.split(" ").slice(0, 2).join(" "), false);
+        setTimeout(() => { if (!this._ended) this._result(text, true); }, 150);
+      }, (step && step.delay) || 200);
+    }
+    stop() { setTimeout(() => this._end(), 30); }
+    abort() { this._error("aborted"); setTimeout(() => this._end(), 10); }
+    _result(text, isFinal) {
+      const res = [{ transcript: text, confidence: 0.92 }];
+      res.isFinal = isFinal;
+      this.onresult && this.onresult({ resultIndex: 0, results: [res] });
+    }
+    _error(code) { this.onerror && this.onerror({ error: code }); }
+    _end() { if (this._ended) return; this._ended = true; this.onend && this.onend({}); }
+  }
+  window.SpeechRecognition = FakeRecognition;
+  window.webkitSpeechRecognition = FakeRecognition;
+
+  // ---------- microphone permission (Permissions API) ----------
+  if (cfg.micPermission && navigator.permissions) {
+    const original = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = async (desc) => (desc && desc.name === "microphone"
+      ? { state: cfg.micPermission, addEventListener() {} } : original(desc));
+  }
+  // Lets a test pretend the tab went to the background.
+  window.__setHidden = (hidden) => {
+    Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  // ---------- microphone ----------
+  window.__micStreams = [];
+  if (navigator.mediaDevices) {
+    navigator.mediaDevices.getUserMedia = async () => {
+      if (cfg.mic === "deny") throw new DOMException("Permission denied", "NotAllowedError");
+      const ctx = new AudioContext();
+      await ctx.resume().catch(() => {});
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 220;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const dest = ctx.createMediaStreamDestination();
+      osc.connect(gain).connect(dest);
+      osc.start();
+      window.__micGain = gain; // the test raises this to simulate the student speaking
+      window.__micStreams.push(dest.stream);
+      return dest.stream;
+    };
+  }
+})();
