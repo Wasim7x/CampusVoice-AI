@@ -143,3 +143,28 @@ def test_conversation_memory_works_across_streamed_turns(app, client):
     stream(client, "What is the CGPA cut-off?")
     stream(client, "Demo Company")
     assert [m.content for m in llm.calls[1]["messages"] if m.role == "user"] == ["What is the CGPA cut-off?", "Demo Company"]
+
+
+def test_a_wait_for_the_ai_service_is_reported_before_the_answer(app, client):
+    # The provider calls notify_wait() before it sleeps on a 429 (see test_llm_provider.py). The page
+    # gets a "wait" line, so it can say "waiting about 20 s" instead of looking frozen.
+    from app.services.llm.base import notify_wait
+
+    def slow_reply(messages):
+        notify_wait(19.6)
+        return "Here you go."
+
+    app.state.llm = ScriptedLLM(slow_reply)
+    _, lines = stream(client, "Hello")
+    assert lines[0] == {"type": "wait", "seconds": 20}
+    assert lines[-1]["type"] == "result" and lines[-1]["data"]["reply"] == "Here you go."
+
+
+def test_a_rate_limit_error_tells_the_student_when_to_try_again(app, client):
+    from app.services.llm.base import LLMRateLimitError
+
+    app.state.llm = ScriptedLLM(LLMRateLimitError("groq: HTTP 429", retry_after=50))
+    _, lines = stream(client, "Hello")
+    assert lines[-1]["type"] == "error"
+    assert lines[-1]["error"]["code"] == "llm_rate_limited"
+    assert "try again in about 50 seconds" in lines[-1]["error"]["message"]

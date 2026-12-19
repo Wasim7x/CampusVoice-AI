@@ -145,3 +145,71 @@ def test_language_switching_through_a_conversation():
         decision = analyze_language(text, previous=previous)
         assert (decision.language, decision.reason) == (language, reason), text
         previous = decision.language
+
+
+# ---------- conversation quality pass: the user's own example and the voice cases ----------
+
+def test_the_example_conversation_switches_both_ways():
+    """English -> Hinglish -> English, each message judged on its own."""
+    turns = [
+        ("Hello Mira, how are you?", "en"),
+        ("Mujhe 2027 batch ke liye internships batao.", "hinglish"),
+        ("Tell me more about the first opportunity.", "en"),
+    ]
+    previous = None
+    for text, expected in turns:
+        decision = analyze_language(text, previous)
+        assert decision.language == expected, text
+        assert decision.reason == "words", text  # real evidence, not the conversation's language
+        previous = decision.language
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Roman Hindi as an English (en-IN) recognizer writes it: lower case, no punctuation.
+        "mujhe internship chahiye",
+        "2027 batch ki internships batao",
+        "koi internship hai kya",
+        "kaun si companies aa rahi hain",
+        "eligibility kya hai",
+        "pehli wali ke baare mein batao",
+        "stipend kitna hai",
+        "isme apply kaise kare",
+    ],
+)
+def test_spoken_roman_hindi_after_english_switches(text):
+    assert analyze_language(text, previous="en").language == "hinglish"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # English spoken while the browser listens in Hindi (after a Hindi answer): the Hindi
+        # recognizer writes the English words in Devanagari.
+        "टेल मी मोर अबाउट द फर्स्ट ऑपर्च्युनिटी",
+        "व्हाट इज द एलिजिबिलिटी फॉर डेमो कंपनी",
+        "कैन यू टेल मी द डेडलाइन",
+        "शो मी द इंटर्नशिप्स",
+        "प्लीज़ टेल मी मोर",
+    ],
+)
+def test_english_written_in_devanagari_is_english(text):
+    decision = analyze_language(text, previous="hi")
+    assert (decision.language, decision.reason) == ("en", "words")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "मुझे 2027 बैच के लिए इंटर्नशिप बताओ",
+        "इसकी एलिजिबिलिटी क्या है",
+        "पहली वाली के बारे में बताइए।",
+        "मैं आई थी कल",  # आई is Hindi ("came"), not "I"
+        "मुझे यह दे दो",  # दे is Hindi ("give")
+        "मुझे मोर के बारे में बताओ",  # one English-looking word does not outweigh Hindi grammar
+        "first opportunity के बारे में बताओ",
+    ],
+)
+def test_hindi_with_english_loanwords_stays_hindi(text):
+    assert analyze_language(text, previous="en").language == "hi"

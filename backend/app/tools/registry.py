@@ -44,12 +44,27 @@ class ToolContext:
 @dataclass
 class ToolResult:
     ok: bool
-    data: dict[str, Any] | None = None
+    data: dict[str, Any] | None = None  # the full result: the page builds its cards and Sources from it
     error: str | None = None
+    llm_data: dict[str, Any] | None = None  # what the model is shown now, if smaller than `data`
+    history_data: dict[str, Any] | None = None  # what later turns keep, if smaller still
 
     def to_message_content(self) -> str:
-        body = {"ok": True, "data": self.data} if self.ok else {"ok": False, "error": self.error}
+        return self._content(self.llm_data)
+
+    def to_history_content(self) -> str:
+        """The tool result as stored in the conversation history for later turns."""
+        return self._content(self.history_data if self.history_data is not None else self.llm_data)
+
+    def _content(self, view: dict[str, Any] | None) -> str:
+        if not self.ok:
+            body: dict[str, Any] = {"ok": False, "error": self.error}
+        else:
+            body = {"ok": True, "data": view if view is not None else self.data}
         return json.dumps(body, ensure_ascii=False, default=str)
+
+
+ResultView = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 @dataclass
@@ -59,6 +74,11 @@ class Tool:
     args_model: type[BaseModel]
     handler: Callable[[BaseModel, ToolContext], dict[str, Any]]
     prompt_hint: str = ""  # one line added to the system prompt's capability list
+    # Optional smaller views of a successful result, to keep requests within the provider's
+    # tokens-per-minute limit: what the model sees in this turn, and what later turns keep.
+    # Without them the full result is used. Ticket tools have none: their IDs must stay checkable.
+    llm_view: ResultView | None = None
+    history_view: ResultView | None = None
 
 
 @dataclass
@@ -86,7 +106,7 @@ class ToolRegistry:
                 "function": {
                     "name": tool.name,
                     "description": tool.description,
-                    "parameters": _clean_schema(_inline_refs(tool.args_model.model_json_schema())),
+                    "parameters": _parameters_schema(tool.args_model),
                 },
             }
             for tool in self._tools.values()
@@ -153,7 +173,47 @@ class ToolRegistry:
             return ToolResult(ok=False, error="The tool failed unexpectedly, so the action was not completed.")
 
         logger.info("Tool %s succeeded", tool.name)
-        return ToolResult(ok=True, data=data)
+        return ToolResult(
+            ok=True,
+            data=data,
+            llm_data=_apply_view(tool.llm_view, data, tool.name),
+            history_data=_apply_view(tool.history_view, data, tool.name),
+        )
+
+
+def _apply_view(view: ResultView | None, data: dict[str, Any], tool_name: str) -> dict[str, Any] | None:
+    """A smaller view of a result, or None (meaning: use the full result) if the view fails."""
+    if view is None:
+        return None
+    try:
+        return view(data)
+    except Exception:
+        logger.exception("Result view for tool %s failed; using the full result", tool_name)
+        return None
+
+
+def _parameters_schema(model: type[BaseModel]) -> dict[str, Any]:
+    schema = _clean_schema(_inline_refs(model.model_json_schema()))
+    for name, prop in list(schema.get("properties", {}).items()):
+        schema["properties"][name] = _plain_optional(prop)
+    # The model's class docstring is written for developers ("Used by both the REST API and..."),
+    # not for the LLM; the tool description already says what the tool does.
+    schema.pop("description", None)
+    return schema
+
+
+def _plain_optional(prop: dict[str, Any]) -> dict[str, Any]:
+    """{"anyOf": [{"type": "string"}, {"type": "null"}], "default": null} -> {"type": "string"}.
+
+    An optional field is already optional by not being "required"; the null branch and default
+    only add tokens to every LLM call. (The server still validates the arguments in full.)"""
+    variants = prop.get("anyOf")
+    if isinstance(variants, list) and len(variants) == 2 and {"type": "null"} in variants:
+        other = next(v for v in variants if v != {"type": "null"})
+        prop = {**other, **{k: v for k, v in prop.items() if k != "anyOf"}}
+    if prop.get("default", ...) is None:
+        prop = {k: v for k, v in prop.items() if k != "default"}
+    return prop
 
 
 def _inline_refs(schema: dict[str, Any]) -> dict[str, Any]:

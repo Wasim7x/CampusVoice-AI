@@ -37,10 +37,11 @@ const STORAGE_KEYS = {
 };
 const MAX_STORED_MESSAGES = 100;
 const HEALTH_INTERVAL_MS = 30000;
-const WELCOME_TEXT =
-  "Hi! I'm Mira, your CampusConnect AI assistant. I can help you with placement opportunities, " +
-  "eligibility requirements, placement FAQs and support tickets. You can simply talk to me, or switch " +
-  "to text chat whenever you prefer. How can I help you today?";
+// Mira's spoken introduction: short and natural. What she can do is on screen (the skill list),
+// so she doesn't recite it; she says more only if the student asks.
+const WELCOME_TEXT = "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?";
+// The welcome screen already shows "CampusConnect AI assistant" and "Hi, I'm Mira" as headings.
+const WELCOME_SCREEN_TEXT = "How can I help you today?";
 const WELCOME_AUTOPLAY_TIMEOUT_MS = 2500;
 const LANGUAGE_LABELS = { en: "English", hi: "हिन्दी", hinglish: "Hinglish" };
 // HTML lang values, so screen readers read Hindi with a Hindi voice (Hinglish is Hindi in Roman letters).
@@ -124,6 +125,9 @@ const TOOL_STATUS = {
   get_ticket_status: "Checking your ticket status…",
 };
 const PROCESSING_TEXT = "Mira is thinking…";
+// The AI service's free plan limits how much it answers per minute; after a busy minute the server
+// waits as long as the service asks and then retries by itself.
+const waitText = (seconds) => `The AI service is busy for a moment. Mira will answer in about ${seconds} s…`;
 
 // Voice view wording for each conversation phase.
 const VOICE_STATUS = {
@@ -352,7 +356,7 @@ function showResult(data) {
  * both have the same history, cards, sources and safety rules. Resolves { data, item, message };
  * rejects (after showing the error in the conversation) when the turn failed.
  */
-async function runTurn(text, inputMode, { onTool } = {}) {
+async function runTurn(text, inputMode, { onTool, onWait } = {}) {
   stopSpeaking(); // a new question makes the previous answer's audio irrelevant
   addMessage("user", text, inputMode === "voice" ? { via: "voice" } : {});
   setBusy(true);
@@ -361,6 +365,11 @@ async function runTurn(text, inputMode, { onTool } = {}) {
       onTool: (tool) => {
         showToolActivity(tool);
         onTool?.(tool);
+      },
+      onWait: (seconds) => {
+        state.activityText = waitText(seconds);
+        updateActivity();
+        onWait?.(seconds);
       },
     });
     return { data, ...showResult(data) };
@@ -672,6 +681,7 @@ async function sendVoiceTurn(text, { typed = false } = {}) {
   // A Yes / No button pressed during voice mode was typed, not spoken.
   const { data, item } = await runTurn(clipped, typed ? "text" : "voice", {
     onTool: (tool) => conversation.setDetail(TOOL_STATUS[tool] || "Working on it…"),
+    onWait: (seconds) => conversation.setDetail(waitText(seconds)),
   });
   return { reply: data.reply, speechText: data.speech_text || "", language: data.language, meta: { item } };
 }
@@ -1091,7 +1101,7 @@ async function lookupTicket(event) {
 // ---------- wiring ----------
 
 // Welcome
-els.welcomeText.textContent = WELCOME_TEXT;
+els.welcomeText.textContent = WELCOME_SCREEN_TEXT;
 els.startVoice.addEventListener("click", startFromWelcome);
 els.startText.addEventListener("click", () => setView("text"));
 // "Start audio playback after the user's first interaction": a tap anywhere else on the welcome

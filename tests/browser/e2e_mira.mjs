@@ -73,7 +73,7 @@ const scenarios = {
     await page.waitForSelector("#welcome-view:not([hidden])");
     check("welcome: view shown on a new visit", (await view(page)) === "welcome");
     check("welcome: Mira named in heading", (await page.textContent("#welcome-title")).includes("Mira"));
-    check("welcome: intro text filled", (await page.textContent("#welcome-text")).startsWith("Hi! I'm Mira"));
+    check("welcome: short intro text on screen", (await page.textContent("#welcome-text")) === "How can I help you today?");
     await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
     check("welcome: blocked autoplay turns button into 'Start conversation'", (await page.textContent("#start-voice-label")) === "Start conversation");
     const note = await page.textContent("#welcome-note");
@@ -86,7 +86,8 @@ const scenarios = {
     await page.mouse.click(20, 400);
     await page.waitForFunction(() => window.__spoken.some((s) => !s.blocked), null, { timeout: 4000 }).catch(() => {});
     const after = await page.evaluate(() => window.__spoken.filter((s) => !s.blocked));
-    check("welcome: first interaction plays the welcome", after.length >= 1 && after[0].text.includes("I'm Mira"), after[0]?.voice);
+    check("welcome: first interaction plays the short welcome", after.length >= 1
+      && after[0].text === "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?", after[0]?.text);
     check("welcome: an English female voice was chosen for Mira", after[0]?.voice === "Microsoft Heera - English (India)", after[0]?.voice);
     check("welcome: no page errors", errors.length === 0, errors.join(" | "));
     await context.close();
@@ -426,6 +427,55 @@ const scenarios = {
     await page.click("#settings-btn");
     await page.screenshot({ path: path.join(SHOTS, "text_desktop_settings.png") });
     await context.close();
+  },
+
+  // The server waits when the AI service's per-minute limit asks it to, and streams a "wait" line
+  // first. The mock server never waits, so the stream is faked in the page: wait, pause, result.
+  async server_wait_is_shown() {
+    const fakeSlowStream = (reply) => {
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, options) => {
+        if (!String(url).includes("/api/chat/stream")) return realFetch(url, options);
+        const encode = (o) => new TextEncoder().encode(`${JSON.stringify(o)}\n`);
+        const body = new ReadableStream({
+          async start(controller) {
+            controller.enqueue(encode({ type: "wait", seconds: 20 }));
+            await new Promise((r) => setTimeout(r, 1500));
+            controller.enqueue(encode({ type: "result", data: {
+              session_id: "x", reply, source: "agent", language: "en", language_reason: "words",
+              speech_text: reply, events: [], pending_ticket: null } }));
+            controller.close();
+          },
+        });
+        return Promise.resolve(new Response(body, { status: 200, headers: { "Content-Type": "application/x-ndjson" } }));
+      };
+    };
+
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    await page.click("#start-text");
+    await page.evaluate(fakeSlowStream, "Thanks for waiting! Here are the internships.");
+    await page.fill("#message-input", "What internships are there?");
+    await page.click("#send-btn");
+    await sleep(500);
+    const activity = await page.textContent("#activity-text");
+    check("wait (text): the page says the AI service is busy and when Mira will answer", activity.includes("about 20 s"), activity);
+    await page.waitForFunction(() => document.getElementById("activity").hidden, null, { timeout: 5000 }).catch(() => {});
+    const log = await logTexts(page);
+    check("wait (text): the answer arrives after the wait, with no error", log.some((l) => l.includes("Thanks for waiting!")) && !log.some((l) => l.startsWith("msg msg--system")), log.join(" // "));
+    check("wait (text): no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+
+    const voice = await newPage({ mic: "osc" });
+    await voice.page.evaluate(fakeSlowStream, "Thanks for waiting!");
+    await voice.page.evaluate(() => { window.__utterances.push("What internships are there?"); });
+    await voice.page.click("#start-voice");
+    await waitPhase(voice.page, "thinking", 15000);
+    await sleep(400);
+    const status = await voice.page.textContent("#voice-status");
+    check("wait (voice): the voice screen says when Mira will answer", status.includes("about 20 s"), status);
+    check("wait (voice): Mira then speaks the answer", await waitPhase(voice.page, "speaking", 8000));
+    check("wait (voice): no page errors", voice.errors.length === 0, voice.errors.join(" | "));
+    await voice.context.close();
   },
 };
 

@@ -8,12 +8,29 @@ that is safe to show a student. `detail` holds the technical reason, for server 
 error ever contains the API key.
 """
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from app.core.errors import AppError
 
 Role = Literal["system", "user", "assistant", "tool"]
+
+# Who to tell when a call has to wait before retrying (for example Groq's free plan asking for 20 s
+# after a busy minute). The agent sets it for the duration of one turn, so the chat page can say
+# "waiting about 20 s" instead of looking frozen. A context variable rather than a parameter keeps
+# the provider interface (and every test fake) unchanged; it is per thread, so turns don't mix.
+wait_listener: ContextVar[Callable[[float], None] | None] = ContextVar("llm_wait_listener", default=None)
+
+
+def notify_wait(seconds: float) -> None:
+    listener = wait_listener.get()
+    if listener is not None:
+        try:
+            listener(seconds)
+        except Exception:  # a broken listener must never break the LLM call
+            pass
 
 
 @dataclass
@@ -91,7 +108,28 @@ class LLMConfigError(LLMError):
 
 class LLMRateLimitError(LLMError):
     code = "llm_rate_limited"
-    user_message = "The AI assistant is getting too many requests right now. Please wait a few seconds and try again."
+    user_message = (
+        "Mira is getting more questions than the AI service allows right now. "
+        "Please try again in about a minute."
+    )
+
+    def __init__(self, detail: str = "", retry_after: float | None = None) -> None:
+        super().__init__(detail)
+        self.retry_after = retry_after
+        if retry_after is not None and retry_after > 0:
+            self.message = (
+                "Mira is getting more questions than the AI service allows right now. "
+                f"Please try again in {_friendly_duration(retry_after)}."
+            )
+
+
+def _friendly_duration(seconds: float) -> str:
+    """'about 40 seconds', 'about 3 minutes', 'about 5 hours' (rounded up, never 'about 0')."""
+    if seconds < 90:
+        return f"about {max(5, int(-(-seconds // 5) * 5))} seconds"
+    if seconds < 90 * 60:
+        return f"about {int(-(-seconds // 60))} minutes"
+    return f"about {int(-(-seconds // 3600))} hours"
 
 
 class LLMUnavailableError(LLMError):

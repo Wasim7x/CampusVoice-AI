@@ -27,28 +27,24 @@ def _blank_to_none(value: Any) -> Any:
 class SearchPlacementArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Descriptions are kept short: every one is sent with every LLM call.
     company: str | None = Field(None, max_length=120, description="Company name or part of it.")
     role_keywords: str | None = Field(
-        None, max_length=100,
-        description="English keywords for the role or field, e.g. 'AI', 'data analyst', 'backend', 'fresher'. "
-                    "Translate Hindi/Hinglish into English.",
+        None, max_length=100, description="Role or field keywords in English, e.g. 'AI', 'data analyst', 'backend'.",
     )
-    job_type: Literal["internship", "full_time"] | None = Field(
-        None, description="'internship', or 'full_time' for jobs (including fresher jobs)."
-    )
-    batch: str | None = Field(None, description="Graduation year (batch), e.g. '2027'.")
+    job_type: Literal["internship", "full_time"] | None = Field(None, description="full_time includes fresher jobs.")
+    batch: str | None = Field(None, description="Graduation year, e.g. '2027'.")
     student_cgpa: float | None = Field(
-        None, ge=0, le=10, description="The student's own CGPA; keeps only opportunities whose minimum they meet."
+        None, ge=0, le=10, description="The student's CGPA: keeps opportunities whose minimum they meet."
     )
     skills: list[str] = Field(
-        default_factory=list, max_length=10,
-        description="Skills the opportunity should require, in English, e.g. ['Python', 'SQL'].",
+        default_factory=list, max_length=10, description="Required skills in English, e.g. ['Python']."
     )
     location: str | None = Field(None, max_length=80, description="City, or 'Remote'.")
-    verified_only: bool = Field(False, description="Only records verified from an official source.")
-    has_deadline: bool = Field(False, description="Only records that state an application deadline.")
-    include_closed: bool = Field(False, description="Also include records whose deadline has already passed.")
-    limit: int = Field(5, ge=1, le=10, description="Maximum number of records to return.")
+    verified_only: bool = Field(False, description="Only officially verified records.")
+    has_deadline: bool = Field(False, description="Only records with a deadline.")
+    include_closed: bool = Field(False, description="Include records whose deadline has passed.")
+    limit: int = Field(5, ge=1, le=10)
 
     @field_validator("company", "role_keywords", "location", "job_type", mode="before")
     @classmethod
@@ -90,9 +86,42 @@ class FaqSearchArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(
-        min_length=2, max_length=200,
-        description="The question as short English keywords, e.g. 'documents placement registration'.",
+        min_length=2, max_length=200, description="Short English keywords, e.g. 'documents placement registration'.",
     )
+
+
+# ---------- smaller views of the results, for the model ----------
+#
+# The page gets the full result (its Sources list shows each record's source and date). The model
+# gets less, for two reasons: Groq's free plan allows 8,000 tokens a minute and every call resends
+# the conversation, and a list of names is what a "which internships are there?" answer needs.
+# The details come from get_company_details when the student asks about one opportunity.
+
+# The honesty fields (verified, verification_label and the dataset notice) always reach the model.
+_LIST_FIELDS = ("id", "company", "role", "job_type", "eligible_batches", "minimum_cgpa", "deadline_status",
+                "verified", "verification_label")
+_EARLIER = "Names only, from an earlier turn. Call the tool again before giving any detail."
+
+
+def search_list_view(data: dict[str, Any]) -> dict[str, Any]:
+    """A search result as a short list: enough to name each match, not to describe it."""
+    view = {k: v for k, v in data.items() if k != "records"}
+    view["records"] = [{k: r[k] for k in _LIST_FIELDS if k in r} for r in data.get("records", [])]
+    view["details"] = "Short list only. Call get_company_details for a record's full details."
+    return view
+
+
+def records_history_view(data: dict[str, Any]) -> dict[str, Any]:
+    """What later turns keep of a placement result: which records it named."""
+    return {
+        "earlier_result_summary": _EARLIER,
+        "total_matches": data.get("total_matches", len(data.get("records", []))),
+        "records": [{"company": r.get("company"), "role": r.get("role")} for r in data.get("records", [])],
+    }
+
+
+def faq_history_view(data: dict[str, Any]) -> dict[str, Any]:
+    return {"earlier_result_summary": _EARLIER, "questions": [m.get("question") for m in data.get("matches", [])]}
 
 
 def register_knowledge_tools(registry: ToolRegistry, placements: PlacementService, faqs: FaqService) -> None:
@@ -109,26 +138,29 @@ def register_knowledge_tools(registry: ToolRegistry, placements: PlacementServic
     registry.register(Tool(
         name="search_placement_records",
         description=(
-            "Search the placement records database (internships and jobs) by role keywords, job type, "
-            "graduation batch, the student's CGPA, required skills, company, location, verification "
-            "status or deadline. Returns matching records with source, last-updated date and verification label."
+            "Search placement records (internships and jobs) by role, job type, batch, CGPA, skills, company, "
+            "location, verification or deadline. Returns a short list of matches."
         ),
         args_model=SearchPlacementArgs,
         handler=search_placements,
-        prompt_hint="find placement opportunities using filters (role, batch, CGPA, skills, company, location, deadline, verified).",
+        prompt_hint="list matching opportunities (short list).",
+        llm_view=search_list_view,
+        history_view=records_history_view,
     ))
     registry.register(Tool(
         name="get_company_details",
-        description="Get every placement record for one company: role, eligibility, CGPA, skills, deadline, source.",
+        description="Full placement records for one company: eligibility, CGPA, skills, location, stipend, deadline, link, source.",
         args_model=CompanyDetailsArgs,
         handler=company_details,
-        prompt_hint="get the stored details for a specific company.",
+        prompt_hint="full details of one company's opportunity.",
+        history_view=records_history_view,
     ))
     registry.register(Tool(
         name="search_faqs",
-        description="Search general placement FAQs (documents, registration process, backlogs, PPO, resume tips).",
+        description="Search general placement FAQs (documents, registration, backlogs, PPO, resume tips).",
         args_model=FaqSearchArgs,
         handler=search_faqs,
-        prompt_hint="answer general placement questions from the FAQ list.",
+        prompt_hint="answer general placement questions.",
+        history_view=faq_history_view,
     ))
     registry.add_guidance(RULES_FILE.read_text(encoding="utf-8").strip())

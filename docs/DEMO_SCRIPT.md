@@ -52,7 +52,8 @@ do it yourself, and don't call it a tester session.
 
 | Problem | What to do |
 |---|---|
-| "Too many requests, please wait" | Wait 20–30 seconds and send again. The free plan limits requests per minute. |
+| "The AI service is busy for a moment. Mira will answer in about 20 s…" | Nothing to do: the free plan limits tokens per minute, so the server waits as long as Groq asks and then answers. You may trim the wait when editing. Speaking a little slower between questions makes it rarer. |
+| "Please try again in about N minutes" | The day's free quota (100 requests) is used up. Record on another day, or after the time it gives. |
 | The microphone misheard | Say it again, or press **Text chat** and type it. For a ticket, Mira reads the details back, so correct them before saying yes. This shows the safety net, so it can stay in the video. |
 | Mira interrupts herself | Echo from the speakers: use the headset, or turn off **Interrupt Mira by speaking** in Settings (tapping still works). |
 | Mira pauses ("tap the circle when you want to talk") | Nothing was heard twice. Tap the circle and continue. |

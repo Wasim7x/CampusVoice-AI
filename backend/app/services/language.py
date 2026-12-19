@@ -7,7 +7,10 @@ How a message is judged (no LLM call, so it is free, instant and unit-testable),
 
 1. An explicit request wins: "Hindi mein samjhao", "reply in English", "हिंदी में बताइए".
    The student is telling us the reply language directly, even if they wrote in another one.
-2. Script: if a real share of the letters are Devanagari, the message is Hindi.
+2. Script: if a real share of the letters are Devanagari, the message is Hindi, unless its words
+   are English grammar words spelled in Devanagari ("टेल मी मोर अबाउट द फर्स्ट"). That is what the
+   browser's Hindi speech recognizer writes when the student switches to English mid-conversation,
+   so without this check a spoken English question after a Hindi answer would stay in Hindi.
 3. Roman-script evidence, scored from several independent signals rather than one word list:
      - Hindi function words (hai, ka, ke liye, mujhe, kya, nahi...): the grammar words every
        Hindi sentence needs, weighted more than content words;
@@ -110,6 +113,38 @@ _HINDI_CLAUSE_END = frozenset(
     milenge hoga dedo dena kya
     """.split()
 )
+# ---------- Devanagari: Hindi, or English written by a Hindi speech recognizer ----------
+# Hindi grammar words in Devanagari (weight 2).
+_HINDI_DEVANAGARI = frozenset(
+    """
+    है हैं हूँ हूं था थी थे हो होगा होगी के की का को में मे से पर ने मुझे मुझको मेरा मेरी मेरे हम हमें
+    हमारा आप आपका आपकी आपको आपके तुम क्या क्यों कैसे कैसा कौन कौनसा कौनसी कब कहाँ कहां कितना कितनी
+    नहीं ना हाँ हां और भी तो लेकिन अगर फिर यह ये वह वो लिए बारे चाहिए चाहता चाहती सकता सकती सकते
+    करना करो कीजिए करें बताओ बताइए बताइये बताएं समझाओ समझाइए दीजिए वाला वाली वाले कुछ कोई सब बहुत
+    अभी जब इसकी इसका इसके उसकी उसका उसके इस उस अपना अपनी अपने
+    """.split()
+)
+# English grammar words as a Hindi recognizer spells them (weight 1). Words that are also everyday
+# Hindi are left out: आई (came), दे (give), हू (हूँ written without its dot).
+_ENGLISH_DEVANAGARI = frozenset(
+    """
+    द इज इज़ आर वॉज़ वाज़ व्हाट वॉट व्हिच हाउ व्हेन वेन व्हेयर वेयर व्हाई कैन कुड वुड शुड विल डू डज़ डज
+    डिड हैव हैज़ हैज यू योर माय वी इट दिस दैट देयर फॉर ऑफ ऑन एट विद अबाउट फ्रॉम बाय एंड ऑर बट इफ नॉट
+    एनी सम टेल मी शो गिव नीड वांट फाइंड मोर ओनली ऑल दीज़ दोज़
+    """.split()
+)
+
+
+def _english_in_devanagari(text: str) -> tuple[int, int] | None:
+    """(hindi_score, english_score) when a Devanagari message reads as English, else None."""
+    words = _WORD.findall(re.sub(r"[।॥]", " ", text.lower()))  # the danda is inside the Devanagari block
+    hindi = 2 * sum(1 for w in words if w in _HINDI_DEVANAGARI)
+    english = sum(1 for w in words if w in _ENGLISH_DEVANAGARI)
+    if (english >= 2 and hindi == 0) or (english >= 3 and english >= 2 * hindi):
+        return hindi, english
+    return None
+
+
 _POSTPOSITION_PAIRS = (
     ("ke", "liye"), ("ke", "baare"), ("ke", "saath"), ("ke", "baad"), ("se", "pehle"), ("ki", "tarah"),
 )
@@ -206,6 +241,9 @@ def analyze_language(text: str, previous: Language | None = None) -> LanguageDec
     devanagari = len(_DEVANAGARI.findall(neutral_free))
     latin = sum(1 for ch in neutral_free if "a" <= ch.lower() <= "z")
     if devanagari and devanagari >= 0.3 * (devanagari + latin):
+        english_spoken = _english_in_devanagari(neutral_free)
+        if english_spoken is not None:
+            return LanguageDecision("en", "words", *english_spoken)
         return LanguageDecision("hi", "script")
 
     hindi, english, word_count = _score(text)

@@ -81,9 +81,17 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   correct a detail or switch to typing for an email address.
 - **The browser engine can't detect the language from audio.** It must be told a language before
   listening. In Auto-detect mode it uses Hindi (`hi-IN`) after a Hindi reply and Indian English
-  (`en-IN`) otherwise, so the first Hindi sentence after English can be transcribed badly; repeating
-  it, or typing, fixes it. Choosing Hindi in Settings avoids it. Whisper detects the language from
-  the audio.
+  (`en-IN`) otherwise.
+  - Hindi after English: Indian English recognition can write Hindi speech in Roman letters
+    ("mujhe internship chahiye"), which the detector reads as Hinglish, so Mira switches. But it can
+    also turn Hindi into wrong English words; then she may answer in English. Saying "Hindi mein
+    baat karo", choosing Hindi in Settings, or typing fixes it.
+  - English after Hindi: Hindi recognition can write English speech in Devanagari ("टेल मी मोर…").
+    The detector now recognises that as English, so Mira switches back. It is a word-list check, so
+    a sentence with few grammar words may stay Hindi.
+  - None of this was tested with a real microphone and real speech; the cases above come from
+    typed transcripts. Whisper (`STT_PROVIDER=groq_whisper`) detects the language from the audio
+    and avoids the guessing.
 - **From another device on the network over plain `http`,** the microphone is blocked by the
   browser. Typing still works.
 
@@ -94,8 +102,12 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   samjhao"). Short or neutral messages keep the conversation's language. Unusual mixes can still be
   misread, for example a Hinglish sentence made mostly of English words.
 - **The reply language is decided in code but written by the model.** The prompt tells the model
-  which language to use; in the live tests it followed, after one fix (it had answered "ok thanks"
-  in English during a Hindi conversation). A different wording could still slip.
+  which language to use, and says so explicitly when the student has just switched. In the live
+  tests it followed, after one fix (it had answered "ok thanks" in English during a Hindi
+  conversation). A different wording could still slip.
+- **The style rules are instructions, not guarantees.** Short answers, a names-only list first and
+  no second self-introduction are asked for in the prompt and checked in the live run, but the
+  model can occasionally give a longer answer or more detail than asked.
 - **Mira is a persona in the prompt.** She speaks of herself in the feminine form in Hindi and
   Hinglish because the prompt asks for it; the model can occasionally slip.
 - **Hindi replies can be terse.** In the live run, a Hindi message about a registration problem got
@@ -119,12 +131,31 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   Preview models can be withdrawn at short notice; Groq retired `llama-3.3-70b-versatile` in
   August 2026.
 - **Free-plan limits are tight.**
-  - Groq's free plan allows about 100 requests a day per model and limits tokens per minute.
-  - Every model call sends the system prompt and tool definitions (about 4,100 input tokens), and
-    a question that uses a tool needs two calls.
-  - When the limit is hit, the app waits up to 15 seconds and tries once more. If it is still
-    limited, the student sees "too many requests, please wait".
+  - Groq's free plan for `openai/gpt-oss-120b` allows 100 requests a day and **8,000 tokens a
+    minute** (read from Groq's rate-limit headers on 2026-12-19). Groq also counts part of each
+    call's reserved reply length (`LLM_MAX_TOKENS`, 1,024) against the minute's budget, not just
+    the tokens actually used.
+  - Every model call sends the system prompt and tool definitions (about 2,200 input tokens,
+    measured; about 14% less than before by character count) plus the conversation, and a
+    question that uses a tool needs two calls. Old search results no longer pile up in the
+    conversation, but in a fast conversation the minute's budget can still run out after a few
+    placement questions.
+  - When it does, the server waits as long as Groq asks (each wait up to 35 seconds; 2-22 s in the
+    live run) and then answers. Waits can stack: in the live run one turn waited twice in each of
+    its two calls and took about 41 s. The student sees "The AI service is busy for a moment. Mira will answer in about
+    20 s…", so this is a pause, not an error. Only if Groq asks for a longer wait (for example
+    the day's 100 requests are used up) does the student get an error, which says roughly when to
+    try again.
+  - A paid plan, or a model with higher limits, removes the waits; nothing in the code needs to
+    change.
   - A live-test run and a tester session do not fit in one day's quota.
+- **Old search results are kept only as names.** To keep requests small, later turns see an
+  earlier placement result only as its company and role names. A follow-up question about an
+  earlier record therefore makes a fresh lookup (one more tool call); that is also what keeps the
+  details accurate.
+- **The placement records have no responsibilities or duration fields.** When a student asks for
+  an opportunity's details, Mira gives what the record has (batches, minimum CGPA, skills,
+  location, stipend, deadline, how to apply) and says responsibilities and duration aren't listed.
 - **`/api/health` checks that a key is set, not that it works.** With a wrong key or an unreachable
   provider, the status pill still shows "Online". The first message then gets a clear error.
 - **Speech depends on the browser vendor** (Google or Microsoft speech services) or on Groq for

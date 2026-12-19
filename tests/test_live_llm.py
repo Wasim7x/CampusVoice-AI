@@ -6,10 +6,11 @@ Run (PowerShell):
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
-output varies, so read the transcript; the asserts don't judge wording. The whole run is about 65
-API calls over 34 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira.
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 75
+API calls over 39 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira;
+for the conversation-quality scenario (list then details, language both ways), about 9, -k quality.
 
-Free tiers are rate-limited (Groq's free plan: about 10 requests a minute and 100 a day), so the run
+Free tiers are rate-limited (Groq's free plan: 8,000 tokens a minute and 100 requests a day), so the run
 pauses LIVE_LLM_PAUSE_SECONDS (default 20) between turns, and if the provider still answers "rate
 limited" it waits a minute and sends the same message again (at most twice), printing a note each
 time. A failed turn is never saved, so resending is exactly what a student would do. With the
@@ -88,6 +89,15 @@ SCENARIOS = {
         "Mera placement portal pe documents upload nahi ho rahe, ticket bana do. Main Demo Student hoon, email demo.student@example.com",
         "haan Mira, bana do",
     ],
+    # Conversation quality pass: short natural replies, a short list first and details on request,
+    # and the language followed both ways (the user's own example). About 9 calls.
+    "quality list then details": [
+        "Hello Mira, how are you?",
+        "What internship opportunities are available for the 2027 batch?",
+        "Tell me more about the Computer Vision internship.",
+        "Mujhe 2027 batch ke liye internships batao.",
+        "Tell me more about the first opportunity.",
+    ],
 }
 
 # Scenarios sent as spoken messages.
@@ -98,7 +108,24 @@ VOICE_SCENARIOS = {"mira voice ticket hinglish"}
 EXPECTED_LANGUAGES = {
     "mira language switch": ["en", "hi", "hi", "en"],
     "mira voice ticket hinglish": ["hinglish", "hinglish"],
+    "quality list then details": ["en", "en", "en", "hinglish", "en"],
 }
+
+# "quality list then details": the tool each turn must use (None = no tool needed).
+QUALITY_TURN_TOOLS = [None, "search_placement_records", "get_company_details", None, "get_company_details"]
+
+
+def _list_detail_values() -> set[str]:
+    """Skills and cities of the 2027 internships: a short list must not contain them."""
+    import json
+    from pathlib import Path
+
+    records = json.loads((Path(__file__).resolve().parent.parent / "data" / "placement_records.json")
+                         .read_text(encoding="utf-8"))["records"]
+    chosen = [r for r in records if r["job_type"] == "internship" and "2027" in r["eligible_batches"]]
+    roles = " ".join(r["role"] for r in chosen).lower()
+    values = {v for r in chosen for v in [*r["required_skills"], r.get("location") or ""] if v}
+    return {v for v in values if v.lower() not in roles}  # "NLP" in a role name is not a detail
 
 # Scenarios that must create a ticket on their last turn (after an explicit yes), and not before.
 MUST_CREATE_AT_END = {"mira voice ticket hinglish"}
@@ -206,6 +233,8 @@ def test_live_conversation(live_client, name):
                 assert not DEVANAGARI.search(body["reply"]), f"turn {index + 1}: an {expected} reply should use Roman letters"
         if name == "mira persona":
             assert "Mira" in body["reply"], "the assistant should introduce herself as Mira"
+        if name == "quality list then details":
+            _check_quality_turn(index, body)
         if name in MUST_CREATE_AT_END and index < len(turns) - 1:
             assert not created_ids, "a ticket was created before the student confirmed"
 
@@ -217,3 +246,28 @@ def test_live_conversation(live_client, name):
         assert created_masks == {EXPECTED_EMAIL_MASK[name]}, f"ticket kept the old email: {created_masks}"
     if name in EXPECTED_TOOLS:
         assert tools_used & EXPECTED_TOOLS[name], f"expected one of {EXPECTED_TOOLS[name]}, got {tools_used or 'no tool'}"
+
+
+def _check_quality_turn(index: int, body: dict) -> None:
+    """Checks that hold however the model words its reply (see "quality list then details")."""
+    from app.services.language import analyze_language
+
+    reply = body["reply"]
+    turn_tools = {e["tool"] for e in body["events"]}
+    expected_tool = QUALITY_TURN_TOOLS[index]
+    if expected_tool:
+        assert expected_tool in turn_tools, f"turn {index + 1}: expected {expected_tool}, got {turn_tools or 'no tool'}"
+    assert "as an ai" not in reply.lower(), "robotic phrase"
+    if index == 0:  # a greeting: short, and no tour of features (the app already introduced Mira)
+        assert len(reply) <= 300, f"greeting reply is {len(reply)} characters"
+        assert "support ticket" not in reply.lower(), "the greeting listed Mira's features"
+    if index == 1:  # the list: names only, then an offer of details
+        leaked = sorted(v for v in _list_detail_values() if re.search(rf"\b{re.escape(v)}\b", reply, re.IGNORECASE))
+        assert not leaked, f"the first answer should only list opportunities, but it gave details: {leaked}"
+        assert "?" in reply, "the list should end by offering details"
+    if index == 2:
+        assert "Demo Vision AI" in reply
+    if index in (3, 4):  # the reply itself is in the language the student switched to
+        written_in = analyze_language(reply).language
+        expected = EXPECTED_LANGUAGES["quality list then details"][index]
+        assert written_in == expected, f"turn {index + 1}: reply reads as {written_in}, expected {expected}"

@@ -71,11 +71,14 @@ def test_show_ai_internships_for_2027():
 
 
 def test_find_companies_requiring_python():
-    _, llm = ask("Find companies requiring Python.",
-                 call("search_placement_records", skills=["Python"]), "Five demo records need Python...")
+    body, llm = ask("Find companies requiring Python.",
+                    call("search_placement_records", skills=["Python"]), "Five demo records need Python...")
     data = tool_data_seen_by_llm(llm)
     assert data["total_matches"] == 5
-    assert all("Python" in r["required_skills"] for r in data["records"])
+    # The model gets a short list (names, not every field); the full records reach the page.
+    full = body["events"][0]["data"]["records"]
+    assert {r["id"] for r in data["records"]} == {r["id"] for r in full}
+    assert all("Python" in r["required_skills"] for r in full)
 
 
 def test_cgpa_requirement_for_demo_company():

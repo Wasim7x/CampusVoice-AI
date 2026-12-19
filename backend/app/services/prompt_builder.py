@@ -5,8 +5,10 @@ The prompt lives in a markdown file so it can be read and edited without touchin
 never break formatting.
 
 The language line is rebuilt every turn from the language decision (services/language.py): which
-language to reply in, and why. Saying why matters: "the student just asked for Hindi" tells the
-model to switch firmly; "the message is too short to tell" tells it to stay in the current one.
+language to reply in, and why. Saying why matters: "the student just asked for Hindi" or "the
+student has just switched to Hinglish" tells the model to switch firmly; "the message is too short
+to tell" tells it to stay in the current one. The line sits in the prompt's last section, "This
+message", because the instruction read last is the one a model follows most reliably.
 """
 
 from datetime import date
@@ -42,10 +44,17 @@ LANGUAGE_HINTS: dict[Language, str] = {
 }
 
 
-def language_hint(language: Language, reason: LanguageReason = "words") -> str:
+def language_hint(language: Language, reason: LanguageReason = "words", previous: Language | None = None) -> str:
     name, rule = LANGUAGE_NAMES[language], LANGUAGE_RULES[language]
     if reason == "request":
         return f"The student just asked you to use {name}, so switch to it now, whatever language was used before: {rule}"
+    if reason in ("words", "script") and previous is not None and previous != language:
+        # Said explicitly because the whole history is in the old language, and models tend to
+        # continue in the language of the conversation rather than of the latest message.
+        return (
+            f"The student has just switched from {LANGUAGE_NAMES[previous]} to {name}, so switch with "
+            f"them now, even though earlier messages were in {LANGUAGE_NAMES[previous]}: {rule}"
+        )
     if reason == "context":
         # Even when those few words are English ("ok thanks"): live testing showed the model would
         # otherwise switch to English after a Hindi conversation.
@@ -66,7 +75,8 @@ INPUT_HINTS = {
         "is unclear or looks wrong, ask them to repeat it or type it. Spoken emails may look like "
         "\"name dot surname at gmail dot com\": turn that into a normal address and read it back. "
         "This may be a live voice conversation, so answer in 1 to 3 short spoken sentences without "
-        "lists or symbols, and ask at most one question at a time."
+        "lists or symbols, and ask at most one question at a time. To list opportunities, name them "
+        "(role and company only) in one or two sentences."
     ),
 }
 
@@ -83,11 +93,12 @@ def build_system_prompt(
     capabilities: str,
     input_mode: str = "text",
     language_reason: LanguageReason = "words",
+    previous_language: Language | None = None,
 ) -> str:
     # substitute() (not safe_substitute) fails loudly if the template and code drift apart.
     return template.substitute(
         today=today.strftime("%d %B %Y"),
-        language_hint=language_hint(language, language_reason),
+        language_hint=language_hint(language, language_reason, previous_language),
         input_hint=INPUT_HINTS[input_mode],
         capabilities=capabilities,
     )

@@ -61,6 +61,8 @@ async def chat_stream(
     The response is newline-delimited JSON:
 
         {"type": "tool", "tool": "search_placement_records"}    (zero or more, as tools start)
+        {"type": "wait", "seconds": 20}    (zero or more: the AI service asked us to wait, e.g.
+                                            its per-minute limit; the server retries by itself)
         {"type": "result", "data": {...same body as POST /chat...}}
         or {"type": "error", "error": {"code": "...", "message": "..."}}
 
@@ -83,6 +85,7 @@ async def chat_stream(
                 request.message,
                 input_mode=request.input_mode,
                 on_tool=lambda name: emit({"type": "tool", "tool": name}),
+                on_wait=lambda seconds: emit({"type": "wait", "seconds": max(1, round(seconds))}),
             )
             final = {"type": "result", "data": build_response(request, agent, result).model_dump(mode="json")}
         except AppError as exc:

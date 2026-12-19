@@ -15,6 +15,10 @@ Design choices:
   the system prompt, so the model switches when the student switches.
 - The turn is committed to history only after it succeeds. If the LLM fails mid-turn, history is
   unchanged, so a retry starts cleanly.
+- Every LLM call resends the history, and Groq's free plan allows 8,000 tokens a minute. So the
+  model sees a short list from a placement search, and later turns keep placement and FAQ results
+  only as the names they contained (tool "history views"). A follow-up such as "tell me more about
+  the first one" then fetches that one record fresh, which is also what keeps details accurate.
 - `events` records every tool call and its real result. The UI renders cards from these events
   (for example "Ticket CC-7K4M2Q created"), not from the LLM's wording, so what the student sees
   as data is always real data.
@@ -29,13 +33,13 @@ Design choices:
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from string import Template
 from typing import Any
 
 from app.services.language import Language, LanguageDecision, LanguageReason, analyze_language
-from app.services.llm.base import ChatMessage, LLMProvider
+from app.services.llm.base import ChatMessage, LLMProvider, wait_listener
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
 from app.tools.registry import ToolContext, ToolRegistry
@@ -85,10 +89,21 @@ class _TurnState:
     decision: LanguageDecision
     new_messages: list[ChatMessage]
     events: list[ToolEventRecord] = field(default_factory=list)
+    # Smaller versions of this turn's tool results for the saved history, by message position.
+    history_content: dict[int, str] = field(default_factory=dict)
 
     @property
     def language(self) -> Language:
         return self.decision.language
+
+    def messages_for_history(self) -> list[ChatMessage]:
+        """This turn's messages as later turns will see them: placement and FAQ results shrink to
+        the names they contained (ticket results stay whole, so their IDs stay checkable). Later
+        questions then fetch details again instead of every request resending old records."""
+        return [
+            replace(message, content=self.history_content[index]) if index in self.history_content else message
+            for index, message in enumerate(self.new_messages)
+        ]
 
 
 @dataclass
@@ -124,9 +139,11 @@ class Agent:
         user_text: str,
         input_mode: str = "text",
         on_tool: Callable[[str], None] | None = None,
+        on_wait: Callable[[float], None] | None = None,
     ) -> AgentResult:
         """One conversation turn. `on_tool(name)` is called just before each tool runs, so the page
-        can show what is really happening ("Searching placement records…")."""
+        can show what is really happening ("Searching placement records…"); `on_wait(seconds)` when
+        the AI service asks us to wait before retrying (its per-minute limit)."""
         turn = session.turns + 1
         session.expire_pending(turn)
         pending_before = session.pending_ticket
@@ -134,6 +151,7 @@ class Agent:
             decision=analyze_language(user_text, previous=session.language),
             new_messages=[ChatMessage(role="user", content=user_text)],
         )
+        listening = wait_listener.set(on_wait)
         try:
             return self._run_turn(session, user_text, turn, input_mode, on_tool, state)
         except Exception as exc:
@@ -152,6 +170,8 @@ class Agent:
             # Restore the draft as it was, so a confirmation question they never saw can't be answered.
             session.pending_ticket = pending_before
             raise
+        finally:
+            wait_listener.reset(listening)
 
     def _report_created_ticket(
         self, session: ConversationSession, state: _TurnState, created: ToolEventRecord
@@ -162,7 +182,7 @@ class Agent:
         )
         # The history keeps the tool result, so the ID stays verifiable in later turns.
         state.new_messages.append(ChatMessage(role="assistant", content=reply))
-        session.commit_turn(state.new_messages)
+        session.commit_turn(state.messages_for_history())
         session.language = state.language
         return AgentResult(reply=reply, language=state.language, events=state.events, pending_ticket=None,
                            language_reason=state.decision.reason)
@@ -186,6 +206,7 @@ class Agent:
                 capabilities=self.registry.capability_text(),
                 input_mode=input_mode,
                 language_reason=state.decision.reason,
+                previous_language=session.language,
             ),
         )
         new_messages = state.new_messages
@@ -214,6 +235,9 @@ class Agent:
                     new_messages.append(
                         ChatMessage(role="tool", content=result.to_message_content(), tool_call_id=call.id)
                     )
+                    later = result.to_history_content()
+                    if later != new_messages[-1].content:
+                        state.history_content[len(new_messages) - 1] = later
                 continue
 
             reply = _plain_id_hyphens((response.content or "").strip())
@@ -227,7 +251,7 @@ class Agent:
             reply = UNVERIFIED_TICKET_REPLY[language]
 
         new_messages.append(ChatMessage(role="assistant", content=reply))
-        session.commit_turn(new_messages)
+        session.commit_turn(state.messages_for_history())
         session.language = language  # the fallback for the next message if it shows no language
         logger.info(
             "Turn %d done (language=%s via %s, input=%s, tools=%s)",

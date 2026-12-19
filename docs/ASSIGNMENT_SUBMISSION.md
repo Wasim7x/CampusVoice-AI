@@ -40,7 +40,10 @@ not just a chatbot.
   per minute, but one call from my app sends about 4,100 (system prompt plus tool definitions). A
   question that uses a tool needs two calls, so the second one often hit the limit. I changed the
   retry to wait as long as Groq asks (Retry-After), up to 15 seconds, instead of giving up after a
-  short wait.
+  short wait. Later, in voice conversations, that still failed after 2-3 exchanges: Groq allows 8,000
+  tokens a minute and my requests resent every earlier search result. I made requests smaller (a
+  short list first, old results kept only as names) and made the app wait as long as Groq asks,
+  showing the wait on screen.
 - **A ticket was saved but the student saw an error.** In testing, if the AI failed right after
   creating a ticket, the student got "assistant temporarily unavailable" even though the ticket
   existed. Now, if a ticket was really created, the reply is built from the database result, so the

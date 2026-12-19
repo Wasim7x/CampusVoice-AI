@@ -7,11 +7,11 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 470 automated pytest tests. Three of them run 48 JavaScript unit tests of the voice loop.
-> - 110 headless browser checks, with simulated speech.
+> - 516 automated pytest tests. Three of them run 41 JavaScript unit tests of the voice loop.
+> - 116 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
-> - 3 live Mira scenarios. One of them found a language bug, which was fixed; see
->   [Testing](docs/TESTING.md).
+> - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
+>   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
 >
 > **Testing by a real person, with a real microphone and speakers, is still pending.** All
 > placement data is **demo data**: the companies are fictional. Without an API key, the app runs in
@@ -81,12 +81,12 @@ honest about what it does and does not know.
 | Feature | How it works |
 |---|---|
 | Voice conversation | Hands-free and turn-based. Mira listens, ends the student's turn after a short pause, answers, speaks and listens again. A tap, or optionally the student's voice, interrupts her. Built on the browser's speech recognition and speech synthesis: it is not a streaming speech-to-speech model |
-| Welcome screen | Mira introduces herself. If the browser blocks audio until a click, the main button becomes **Start conversation** and she speaks after the click |
+| Welcome screen | Mira introduces herself in one short sentence: "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?" If the browser blocks audio until a click, the main button becomes **Start conversation** and she speaks after the click |
 | One conversation, two modes | Voice and text share the session, history, agent, tools and confirmation rules. Switching modes at any time keeps the context |
 | Multilingual | English, Hindi (Devanagari) and Hinglish (Roman script), detected automatically for every message. Requests such as "Hindi mein samjhao" are followed, and short replies such as "ok" keep the conversation's language. No language menu to set |
 | Speech recognition | The browser's (default), or Groq Whisper (optional; detects the language from the audio). In text chat, dictation fills the box to check and edit before sending |
 | AI conversation | Groq or Gemini through their OpenAI-compatible APIs, with conversation memory per browser session |
-| Placement retrieval | Structured, filtered search over validated JSON records, using tools. No vector database |
+| Placement retrieval | Structured, filtered search over validated JSON records, using tools. No vector database. Mira first lists matches as "Role – Company" and gives one opportunity's full details when asked ("tell me more about the first one") |
 | Safe information | The model must answer from tool results. Every record is labelled verified or **DEMO DATA**. Unknown facts get "no verified information" |
 | Tool calling | 7 registered tools. Arguments are validated with Pydantic, unknown tools are refused, and the loop is limited to 4 rounds |
 | Ticket creation | Stored in SQLite through the SQLAlchemy ORM. IDs look like `CC-7K4M2Q`. Repeats within 10 minutes are caught as duplicates |
@@ -94,7 +94,7 @@ honest about what it does and does not know.
 | Ticket lookup | Through the agent, or directly with the **Check a ticket** form (no AI involved). The name is never shown and the email is masked |
 | Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server, with a voice chosen for the reply's language (Mira prefers a female voice in each). A missing Hindi voice gives a notice, not a crash |
 | Text fallback | Text is always shown first. Typing always works. Without speech support, the voice controls explain why they are off |
-| Error handling | Friendly messages for provider, rate-limit, microphone, network and database failures. No keys or stack traces reach the page. A voice conversation pauses rather than loop when the microphone is blocked, nothing is heard, or the AI service keeps failing |
+| Error handling | Friendly messages for provider, rate-limit, microphone, network and database failures. When the AI service's per-minute limit asks for a wait, the server waits and the page says how long, instead of failing. No keys or stack traces reach the page. A voice conversation pauses rather than loop when the microphone is blocked, nothing is heard, or the AI service keeps failing |
 | Live progress | The page shows the real step ("Searching placement records…", "Creating your support ticket…") as the server reports it |
 | Responsive, accessible UI | Desktop, tablet and phone layouts. Keyboard shortcuts (Enter, Shift + Enter, Esc). Every control has a screen-reader name, Hindi text is language-tagged, and reduced motion is respected |
 
@@ -275,16 +275,25 @@ model `qwen/qwen3.8-27b` passed 13/20, with broken tool calls and tickets never 
 retired `llama-3.3-70b-versatile` in August 2026. Gemini support uses the same code path but has
 not been tested against the real Gemini API.
 
-**Free-tier limits.** Groq's free plan allows about 100 requests a day per model, plus a limit on
-tokens per minute, shared by your whole Groq organization. Every model call sends the system
-prompt and tool definitions (about **4,100 input tokens**), and a question that uses a tool needs
-two calls. When a rate limit is hit, the app waits as long as the provider asks, up to 15 seconds,
-and tries once more. If it is still limited, the student sees "too many requests, please wait a
-few seconds".
+**Free-tier limits.** For `openai/gpt-oss-120b`, Groq's free plan allows 100 requests a day and
+**8,000 tokens a minute**, shared by your whole Groq organization (read from Groq's rate-limit
+headers on 2026-12-19). Every model call sends the system prompt and tool definitions (about
+**2,200 input tokens**, measured) plus the conversation, and a question that uses a tool needs two
+calls. So a fast conversation can use up a minute's budget after a few placement questions.
+- **What happens then:** the server waits as long as Groq asks (up to 35 seconds; 2-22 s in the
+  live run) and answers. The page says "The AI service is busy for a moment. Mira will answer in
+  about 20 s…", in text chat and on the voice screen. It is a pause, not an error.
+- **Only a longer wait** (for example the day's 100 requests used up) becomes an error, and the
+  message says roughly when to try again.
+- **Why it used to fail:** before this was fixed, every request resent all earlier placement
+  records, and the app retried once after at most 15 s while Groq asked for 30-50 s. Requests are
+  now smaller and stay small as the conversation grows (see
+  [ARCHITECTURE.md](docs/ARCHITECTURE.md#llm-integration)). A paid plan removes the waits.
 
-**Optional live check.** This makes about 65 real API calls and prints each conversation, the tools
+**Optional live check.** This makes about 75 real API calls and prints each conversation, the tools
 used and any ticket awaiting confirmation. Add `-k mira` to run only the three Mira scenarios
-(persona, language switching, a ticket confirmed by voice), which is about 12 calls. It pauses
+(persona, language switching, a ticket confirmed by voice), which is about 12 calls, or `-k quality`
+for the conversation-quality scenario (about 9 calls). It pauses
 between turns to stay within free-tier limits, so the full run takes over 10 minutes; set
 `LIVE_LLM_PAUSE_SECONDS=0` on a paid plan:
 
@@ -456,9 +465,9 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 470 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 516 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
-node --test tests/js/                              # only the JavaScript unit tests (Node 18+)
+node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```
 
 Tests use an in-memory or temporary database and never touch `data/campusconnect.db`. Agent tests
@@ -595,8 +604,12 @@ decided.
 Speech follows the language:
 - **Recognition:** in **Auto-detect** mode the browser's recognizer listens in Hindi (`hi-IN`) after
   a Hindi reply, and otherwise in Indian English (`en-IN`), which writes Hinglish in Roman letters as
-  students type it. Whisper detects the language from the audio. A fixed language can be chosen in
-  Settings if speech is often misheard.
+  students type it. English spoken while it listens in Hindi can come back in Devanagari ("टेल मी
+  मोर अबाउट…"); the detector recognises that as English, so Mira switches back. Whisper detects the
+  language from the audio. A fixed language can be chosen in Settings if speech is often misheard.
+- **The reply:** when the language changes, the model is told explicitly ("The student has just
+  switched from English to Hinglish…"), because otherwise it tends to continue in the language of
+  the earlier conversation.
 - **Spoken replies:** the voice is chosen for the reply's language (see below).
 
 ## Dictation and speech recognition engines

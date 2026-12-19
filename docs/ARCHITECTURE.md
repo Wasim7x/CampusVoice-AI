@@ -135,8 +135,11 @@ sequenceDiagram
   as a normal JSON error. After streaming starts, an error arrives as an `{"type":"error"}` line,
   because the 200 status has already been sent. Every error body has the same shape,
   `{"error": {"code", "message"}}`, and the message is safe to show to a student.
-- **Timeouts:** the page waits up to 60 seconds for an answer. The server allows 20 seconds per LLM
-  call (`LLM_TIMEOUT_SECONDS`).
+- **Waits:** when the AI service asks the server to wait before retrying (its per-minute limit), a
+  `{"type":"wait","seconds":20}` line comes first, and the page shows "The AI service is busy for a
+  moment. Mira will answer in about 20 s…" in text chat and on the voice screen.
+- **Timeouts:** the page waits up to 120 seconds for an answer, enough for one such wait in each of
+  a turn's two calls. The server allows 20 seconds per LLM call (`LLM_TIMEOUT_SECONDS`).
 - `POST /api/chat` runs the same turn and returns plain JSON. The tests and API users use it; the
   page uses the stream.
 
@@ -155,22 +158,61 @@ sequenceDiagram
   - today's date, used for deadlines;
   - Mira's persona, including feminine self-reference in Hindi and Hinglish ("main madad kar
     sakti hoon");
-  - the reply language and why it was chosen, from `services/language.py` (see
-    [Language detection](#language-detection));
+  - how to talk: like a friendly person at the helpdesk, 1 to 3 sentences, detail only when asked,
+    follow-ups understood from the conversation, no "As an AI assistant", and no second
+    self-introduction (the app has already greeted the student);
   - the list of available tools, plus the rules in `knowledge_rules.md` and `ticket_rules.md`;
-  - for voice input, a note that the text may contain recognition mistakes, and that replies
-    should be short and spoken-style, with one question at a time.
+  - a last section, "This message": the reply language and why it was chosen (see
+    [Language detection](#language-detection)), and for voice input a note that the text may
+    contain recognition mistakes and that replies should be short and spoken-style. It comes last
+    because the instruction a model reads last is the one it follows most reliably.
 
   The prompt tells the model to answer only from tool results, never to invent companies, CGPA
   cut-offs or deadlines, to label demo data, and to say honestly when something is not available.
+- **A short list first, details on request.** A placement search gives the model a short list
+  (company, role, batch, minimum CGPA, deadline status and the demo label), and the rules ask for a
+  numbered "Role – Company" list followed by "which one would you like to know more about?". When
+  the student picks one ("tell me more about the first one"), the model works out which from the
+  conversation and calls `get_company_details`, which returns the full record. The records have no
+  responsibilities or duration fields, so Mira says those aren't listed rather than inventing them.
+  The page still receives the full search result, so the Sources list under an answer is unchanged.
+- **Keeping requests small (the per-minute token limit).** Groq's free plan allows 8,000 tokens a
+  minute (read from its `x-ratelimit-*` headers on 2026-12-19), and every call resends the system
+  prompt, the tool definitions and the history. Before this was addressed, a placement follow-up
+  sent about 5,700 tokens per call and grew with every turn, because full tool results stayed in
+  the history; two or three exchanges in a minute ran out, and Groq asked for a 30-50 s wait that
+  the app did not honour. Now:
+  - tools can give the model a smaller view of a result (`Tool.llm_view`: the search's short list)
+    and keep an even smaller one for later turns (`Tool.history_view`: just the company and role
+    names a search or details lookup returned). Ticket results are kept whole, because the safety
+    check needs their IDs;
+  - the history is limited to 24 messages **and** about 8,000 characters, cutting only at the
+    start of a turn;
+  - the prompt and the tool definitions were shortened (optional fields no longer carry
+    `anyOf: [..., null]`, and a developer docstring is no longer sent as a schema description).
+
+  Measured on the same 5-turn sample conversation, the largest request fell from about 22,900 to
+  15,600 characters, and a request late in the conversation is now about the same size as an early
+  one.
 - **Reliability.**
-  - Timeouts.
-  - One retry for temporary failures (429, 5xx, timeout, network). After a 429 it waits for the
-    provider's `Retry-After`, up to 15 seconds.
+  - Timeouts (20 s per call).
+  - Temporary failures are retried up to twice. After a 429 the server waits exactly as long as
+    the provider's `Retry-After` asks, up to 35 seconds: retrying any sooner is only refused again.
+    5xx, timeouts and network errors back off exponentially (1 s, then 2 s). A call never spends
+    more than 40 s in total, so two slow timeouts are not followed by a third.
+  - Before each wait, the provider calls `notify_wait()`. The agent connects that to the streaming
+    endpoint for the duration of the turn (a context variable, so the provider interface and every
+    test fake stay unchanged), and the page shows the wait.
+  - If the provider asks for a longer wait (for example, the day's request quota is used up), the
+    call fails at once with a message that says roughly when to try again ("Please try again in
+    about 40 minutes"), instead of holding the student.
   - Permanent failures (bad key, unknown model) are not retried.
   - Every failure becomes a 503 with a student-safe message: `llm_not_configured`,
     `llm_auth_error`, `llm_config_error`, `llm_rate_limited`, `llm_unavailable`,
     `llm_bad_response`.
+  - Duplicate or overlapping requests can't happen: the page sends nothing while a reply is
+    pending, and the server refuses a second message for a busy session with a 409.
+  - The server log records each call's token counts (`tokens in=2226 out=412`), never its content.
 - **Privacy.** The key is only placed in the `Authorization` header. Logs record status codes and
   error types, never request or response bodies (they contain student messages).
 
@@ -200,7 +242,7 @@ sequenceDiagram
 | Order | Rule | Reason |
 |---|---|---|
 | 1 | An explicit request wins: "Hindi mein samjhao", "please answer in English", "Hinglish mein bolo". If two are named, the last one counts | `request` |
-| 2 | Mostly Devanagari letters (30% or more) means Hindi | `script` |
+| 2 | Mostly Devanagari letters (30% or more) means Hindi, unless the words are English grammar words spelled in Devanagari ("टेल मी मोर अबाउट द फर्स्ट"), which is English | `script` (`words` for that exception) |
 | 3 | Weighted evidence, below | `words` |
 | 4 | Too little evidence, such as "ok", "yes", a name or a ticket ID: keep the conversation's language | `context` |
 | 5 | No evidence and no conversation yet: English | `default` |
@@ -216,13 +258,25 @@ The weighted evidence (not a single keyword list):
   point of evidence, or a one- or two-word message without a strong signal, counts as too little
   evidence (rule 4).
 
+**Why the Devanagari exception (rule 2).** The browser's speech recognizer can only listen in one
+language. After a Hindi answer it listens in Hindi (hi-IN), and when the student then speaks
+English, it writes the English words in Devanagari. Without the exception, "Tell me more about the
+first opportunity" spoken after a Hindi answer would be judged Hindi, and Mira would stay in Hindi.
+The check weighs Hindi grammar words in Devanagari (है, के, में, मुझे, बताओ…) against English grammar
+words as a Hindi recognizer spells them (टेल, मी, अबाउट, व्हाट, इज, द…). Words that are also everyday
+Hindi, such as आई ("came") and दे ("give"), are left out, so a Hindi sentence with an
+English-looking word stays Hindi.
+
 The previous language (`session.language`, saved only after a successful turn) is used **only** as
 the fallback in rule 4. It never overrides a message that clearly shows another language. The
 decision and its reason go into the system prompt ("The student just asked you to use Hindi, so
-switch to it now…", "…too short to show a language, so continue in Hindi…"). The prompt puts that
-per-turn line first, because live testing showed the model would otherwise answer "ok thanks" in
-English after a Hindi conversation. `language_reason` is returned in the chat response and written
-to the log.
+switch to it now…", "…too short to show a language, so continue in Hindi…"). When the language
+changes, the line says so explicitly: "The student has just switched from English to Hinglish, so
+switch with them now, even though earlier messages were in English". That matters because the
+whole history is in the old language, and models tend to continue in the conversation's language
+rather than the latest message's. The line sits in the prompt's last section, where a model weighs
+it most; live testing earlier showed the model would otherwise answer "ok thanks" in English after
+a Hindi conversation. `language_reason` is returned in the chat response and written to the log.
 
 It is a heuristic, not a trained model, so unusual mixes can be misread. The tests in
 `tests/test_language.py` include full sentences in each language and the switching cases from the

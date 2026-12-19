@@ -55,15 +55,17 @@ export function getHealth() {
   return request("/api/health", { timeoutMs: 5000 });
 }
 
-// The AI reply can take a while (LLM calls, tools, one retry on the server), so allow more time than usual.
-const CHAT_TIMEOUT_MS = 60000;
+// The AI reply can take a while: LLM calls, tools, and on a busy minute a wait of up to ~35 s that
+// the AI service asks for (the server retries by itself and reports the wait as it happens).
+const CHAT_TIMEOUT_MS = 120000;
 
 /**
  * Send one message and get the agent's reply.
  * Uses the streaming endpoint, so `onTool(name)` is called as each tool starts (for status text
- * such as "Searching placement records…"). Resolves with the same body as POST /api/chat.
+ * such as "Searching placement records…") and `onWait(seconds)` when the server has to wait for
+ * the AI service before retrying. Resolves with the same body as POST /api/chat.
  */
-export async function sendChat(sessionId, message, inputMode = "text", { onTool } = {}) {
+export async function sendChat(sessionId, message, inputMode = "text", { onTool, onWait } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
   try {
@@ -91,6 +93,7 @@ export async function sendChat(sessionId, message, inputMode = "text", { onTool 
 
     for await (const event of readLines(response.body)) {
       if (event.type === "tool") onTool?.(event.tool);
+      else if (event.type === "wait") onWait?.(event.seconds);
       else if (event.type === "result") return event.data;
       else if (event.type === "error") {
         throw new ApiError(event.error?.message || "Something went wrong. Please try again.", {

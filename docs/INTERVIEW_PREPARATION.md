@@ -152,15 +152,16 @@ Another candidate is the model problem. `qwen/qwen3.8-27b` failed 7 of 20 live s
 broken tool calls, and Groq's free plan limits it to 7,000 input tokens per minute. One call sends
 about 4,100, so the second call of a tool question was often rate-limited. I measured this,
 switched to `openai/gpt-oss-120b` (20/20), and made the retry wait for the provider's
-`Retry-After` (up to 15 s).
+`Retry-After` (up to 15 s). That turned out not to be enough for a voice conversation: see question 16.
 
 ## 9. What would break with 1,000 users?
 
 In roughly the order things would fail:
 
 1. **The LLM quota.**
-   - Groq's free plan allows about 100 requests a day per model, plus a tokens-per-minute limit.
-   - A placement question takes two model calls of about 4,100 input tokens each.
+   - Groq's free plan allows 100 requests a day and 8,000 tokens a minute for `gpt-oss-120b`.
+   - A placement question takes two model calls of roughly 2,200-3,100 input tokens each
+     (measured), so even one fast user can hit the minute's limit (question 16).
    - Fix: a paid plan or a different provider, per-user rate limits, and caching answers to common
      questions.
 2. **Sessions in memory.**
@@ -275,6 +276,29 @@ Three levels:
 What none of these prove: recognition accuracy, voice quality and echo in a real room. That needs
 a person with a microphone, and it is listed as pending.
 
+## 16. Mira stopped answering after two or three exchanges. How did you find the cause?
+
+- **Symptom.** After 2-3 exchanges the student saw "too many requests, try again in 30-50 seconds".
+- **Measure, don't guess.** One tiny request to Groq returned its rate-limit headers: 100 requests
+  a day and **8,000 tokens a minute** for `gpt-oss-120b`. A second probe showed Groq also counts
+  part of the reserved reply length (`max_tokens`), not only the tokens used. Then I measured our
+  requests offline: about 12,500 characters (roughly 2,600 tokens) of prompt and tool definitions
+  on every call, two calls per placement question, and every full search result kept in the history and resent each turn. So
+  a greeting plus one placement question already exceeded the minute.
+- **Why it failed instead of waiting.** Groq asked for about 30 s; the retry waited at most 15 s,
+  tried once, was refused again and gave up.
+- **The fix, in two halves.**
+  1. Send less: the model gets a short list from a search (which is also what the "list first,
+     details on request" requirement needed), later turns keep only the names, the history has a
+     size budget, and the prompt and schemas were trimmed. Requests no longer grow with the
+     conversation.
+  2. Wait properly: honour `Retry-After` up to 35 s, two retries, exponential backoff for other
+     errors, a 40 s budget per call, and stream a `wait` event so the page says "Mira will answer
+     in about 20 s" instead of looking frozen.
+- **Honest limit.** On the free plan a fast conversation still hits the limit: in the live run
+  Groq refused 9 calls, the app waited each one out (2-22 s), and no turn failed. A paid plan
+  removes the waits without code changes.
+
 ## Quick facts
 
 | | |
@@ -282,7 +306,7 @@ a person with a microphone, and it is listed as pending.
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 470 automated (`pytest`, scripted fake LLM; includes 48 JavaScript unit tests of the voice loop), 20 + 3 live scenarios, 13 first-version browser runs, 110 Mira browser checks |
+| Tests | 516 automated (`pytest`, scripted fake LLM; includes 41 JavaScript unit tests of the voice loop), 20 + 3 + 1 live scenarios, 13 first-version browser runs, 116 Mira browser checks |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |

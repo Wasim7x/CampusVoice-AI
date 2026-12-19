@@ -130,9 +130,9 @@ def test_bad_200_responses():
             provider.complete(MESSAGES)
 
 
-# ---------- temporary errors (retried once) ----------
+# ---------- temporary errors (retried with backoff) ----------
 
-def test_rate_limit_then_success_retries_once_honoring_retry_after():
+def test_rate_limit_then_success_honors_retry_after():
     responses = iter([httpx.Response(429, headers={"retry-after": "2"}, json={}), httpx.Response(200, json=ok_body("Second try"))])
     provider, requests, sleeps = make_provider(lambda r: next(responses))
     assert provider.complete(MESSAGES).content == "Second try"
@@ -140,11 +140,31 @@ def test_rate_limit_then_success_retries_once_honoring_retry_after():
     assert sleeps == [2.0]
 
 
-def test_retry_after_is_capped():
-    responses = iter([httpx.Response(429, headers={"retry-after": "60"}), httpx.Response(200, json=ok_body())])
-    provider, _, sleeps = make_provider(lambda r: next(responses))
-    provider.complete(MESSAGES)
-    assert sleeps == [15.0]
+def test_waits_as_long_as_groq_asks_after_a_busy_minute():
+    # Groq's free plan (8,000 tokens/minute) asks for about 30 s after a busy minute. Retrying any
+    # sooner (the old 15 s cap) is refused again, which is how a conversation used to fail.
+    responses = iter([httpx.Response(429, headers={"retry-after": "31"}), httpx.Response(200, json=ok_body("ok"))])
+    provider, requests, sleeps = make_provider(lambda r: next(responses))
+    assert provider.complete(MESSAGES).content == "ok"
+    assert sleeps == [31.0] and len(requests) == 2
+
+
+def test_a_wait_too_long_to_hold_the_student_fails_at_once_with_a_friendly_time():
+    provider, requests, sleeps = make_provider(lambda r: httpx.Response(429, headers={"retry-after": "3600"}, json={}))
+    with pytest.raises(LLMRateLimitError) as caught:
+        provider.complete(MESSAGES)
+    assert len(requests) == 1 and sleeps == []  # no pointless retry
+    assert caught.value.retry_after == 3600
+    assert "Please try again in about 60 minutes" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(None, "about a minute"), (3, "about 5 seconds"), (42, "about 45 seconds"), (200, "about 4 minutes"),
+     (7200, "about 2 hours")],
+)
+def test_rate_limit_message_says_roughly_when_to_try_again(seconds, text):
+    assert text in LLMRateLimitError("detail", retry_after=seconds).message
 
 
 @pytest.mark.parametrize(
@@ -156,12 +176,54 @@ def test_retry_after_is_capped():
         (lambda r: (_ for _ in ()).throw(httpx.ConnectError("no route", request=r)), LLMUnavailableError),
     ],
 )
-def test_temporary_errors_fail_after_one_retry(make_failure, error_class):
+def test_temporary_errors_fail_after_two_retries_with_exponential_backoff(make_failure, error_class):
     provider, requests, sleeps = make_provider(make_failure)
     with pytest.raises(error_class):
         provider.complete(MESSAGES)
+    assert len(requests) == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_retries_stop_when_the_call_has_taken_too_long():
+    # Two slow timeouts already used most of the call's time budget: no third attempt.
+    now = [0.0]
+
+    def slow_timeout(request):
+        now[0] += 22.0
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    requests: list[httpx.Request] = []
+    provider = OpenAICompatibleProvider(
+        name="groq", base_url="https://api.test/v1", api_key=KEY, model="m",
+        transport=httpx.MockTransport(lambda r: requests.append(r) or slow_timeout(r)),
+        sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0],
+    )
+    with pytest.raises(LLMUnavailableError):
+        provider.complete(MESSAGES)
     assert len(requests) == 2
-    assert len(sleeps) == 1
+
+
+def test_each_wait_is_announced_to_the_turn_that_is_waiting():
+    from app.services.llm.base import wait_listener
+
+    responses = iter([httpx.Response(429, headers={"retry-after": "12"}), httpx.Response(200, json=ok_body())])
+    provider, _, _ = make_provider(lambda r: next(responses))
+    heard: list[float] = []
+    token = wait_listener.set(heard.append)
+    try:
+        provider.complete(MESSAGES)
+    finally:
+        wait_listener.reset(token)
+    assert heard == [12.0]
+
+
+def test_usage_is_logged_as_token_counts_only(caplog):
+    body = {**ok_body("private reply text"), "usage": {"prompt_tokens": 1234, "completion_tokens": 56}}
+    provider, _, _ = make_provider(lambda r: httpx.Response(200, json=body))
+    with caplog.at_level(logging.INFO):
+        provider.complete(MESSAGES)
+    assert "tokens in=1234 out=56" in caplog.text
+    assert "private reply text" not in caplog.text
 
 
 def test_provider_error_text_and_student_messages_are_not_logged(caplog):

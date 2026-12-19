@@ -31,6 +31,9 @@ from app.services.llm.base import ChatMessage
 SESSION_TTL_SECONDS = 2 * 60 * 60
 MAX_SESSIONS = 500
 MAX_HISTORY_MESSAGES = 24
+# Also a size budget (about 2,000 tokens): every LLM call resends the history, and the provider's
+# free plan limits tokens per minute. Older turns are dropped first; the latest turn is always kept.
+MAX_HISTORY_CHARS = 8000
 
 
 @dataclass(frozen=True)
@@ -64,21 +67,32 @@ class ConversationSession:
         if self.pending_ticket is not None and self.pending_ticket.prepared_turn < current_turn - 1:
             self.pending_ticket = None
 
-    def commit_turn(self, messages: list[ChatMessage], max_messages: int = MAX_HISTORY_MESSAGES) -> None:
+    def commit_turn(
+        self, messages: list[ChatMessage], max_messages: int = MAX_HISTORY_MESSAGES,
+        max_chars: int = MAX_HISTORY_CHARS,
+    ) -> None:
         """Add one completed turn (user message, any tool calls/results, final reply)."""
         self.history.extend(messages)
         self.turns += 1
-        self.history = trim_history(self.history, max_messages)
+        self.history = trim_history(self.history, max_messages, max_chars)
 
 
-def trim_history(history: list[ChatMessage], max_messages: int) -> list[ChatMessage]:
-    if len(history) <= max_messages:
+def _size(message: ChatMessage) -> int:
+    return len(message.content or "") + sum(len(c.arguments) + len(c.name) for c in message.tool_calls)
+
+
+def trim_history(history: list[ChatMessage], max_messages: int, max_chars: int | None = None) -> list[ChatMessage]:
+    """Keep the most recent turns within both limits, cutting only where a turn starts (at a user
+    message), so a tool result is never kept without the call it answers. The latest turn is kept
+    even if it alone is over the size budget."""
+    sizes = [_size(m) for m in history]
+    if len(history) <= max_messages and (max_chars is None or sum(sizes) <= max_chars):
         return history
-    start = len(history) - max_messages
-    # Move forward to the next user message so we never keep a tool result without its call.
-    while start < len(history) and history[start].role != "user":
-        start += 1
-    return history[start:]
+    turn_starts = [i for i, m in enumerate(history) if m.role == "user"]
+    for start in turn_starts:
+        if len(history) - start <= max_messages and (max_chars is None or sum(sizes[start:]) <= max_chars):
+            return history[start:]
+    return history[turn_starts[-1]:] if turn_starts else []
 
 
 class SessionStore:

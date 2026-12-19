@@ -1,5 +1,5 @@
 // Unit tests for the voice conversation loop (frontend/js/conversation.js).
-// Run: node --test tests/js/   (also run by pytest through tests/test_frontend_js.py)
+// Run: node --test "tests/js/*.test.mjs"   (Node 21+; also run by pytest through tests/test_frontend_js.py)
 //
 // The loop has no browser code: speech recognition, speech synthesis, the microphone monitor and
 // the chat request are fakes here, so every turn-taking rule can be checked without a browser.

@@ -60,7 +60,10 @@ def test_system_prompt_introduces_mira_and_the_latest_language_rule():
     make_agent(llm).run_turn(ConversationSession(session_id="s", last_active=0.0), "Hi")
     system = system_prompt(llm, 0)
     assert "You are Mira, the AI assistant of CampusConnect" in system
-    assert "Language for this reply: The student" in system  # the per-turn decision comes first
+    # The per-turn decision is in the last section, the instruction a model follows most reliably.
+    last_section = system.rsplit("## ", 1)[-1]
+    assert last_section.startswith("This message")
+    assert "Language for this reply: The student" in last_section
     assert "When the student's LATEST message switches language" in system
     assert 'Very short replies such as "ok"' in system
     assert "feminine form" in system  # natural Hindi for a persona named Mira

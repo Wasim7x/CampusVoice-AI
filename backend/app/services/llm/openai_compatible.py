@@ -5,8 +5,15 @@ lines cover both. There are no extra dependencies, and every request and error i
 
 Reliability:
 - Timeouts (LLM_TIMEOUT_SECONDS) stop a slow provider from freezing the chat.
-- One retry for temporary failures (rate limit, 5xx, timeout, network), with a short wait. For a
-  rate limit the wait is the one the provider asks for (Retry-After), up to 15 seconds.
+- Temporary failures are retried (up to 2 times):
+    - rate limit (429): wait exactly as long as the provider asks (Retry-After), up to
+      MAX_WAIT_SECONDS. Groq's free plan allows 8,000 tokens per minute, and after a busy minute it
+      asks for 5-35 s; retrying sooner would only be refused again.
+    - 5xx, timeout, network error: exponential backoff (1 s, then 2 s).
+  If the provider asks for a longer wait than MAX_WAIT_SECONDS (for example the daily limit is
+  used up), the call fails at once with a message that says roughly when to try again, instead
+  of holding the student for minutes. A call never spends more than MAX_CALL_SECONDS in total.
+- Before each wait, notify_wait() tells the chat page how long, so it can show it.
 - Permanent failures (bad key, unknown model) are not retried, because retrying cannot fix them.
 
 Privacy: the API key is only placed in the Authorization header. Error details logged here
@@ -32,6 +39,7 @@ from app.services.llm.base import (
     LLMResponse,
     LLMUnavailableError,
     ToolCall,
+    notify_wait,
 )
 
 logger = logging.getLogger("campusconnect.llm")
@@ -41,12 +49,25 @@ PROVIDER_BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
 }
 
-RETRY_DELAY_SECONDS = 1.0
-# Free tiers limit input tokens per minute. Every call sends the system prompt and tool definitions
-# (about 4,000 tokens), so on Groq's free plan the second call of a tool question is often told to
-# wait 5-15 s (measured in the Stage 10 live run). Waiting that long is better than failing the
-# question; the page allows 60 s per answer.
-MAX_RETRY_AFTER_SECONDS = 15.0
+RETRY_DELAY_SECONDS = 1.0  # first backoff step when the provider does not say how long to wait
+# The longest wait worth holding a student for. Groq's free plan (8,000 tokens per minute, measured
+# 2026-12-19) asks for up to about 35 s after a busy minute; the page shows the wait and allows
+# 120 s per answer.
+MAX_WAIT_SECONDS = 35.0
+# One call, including every retry and wait: room for one full rate-limit wait, or two attempts
+# that each time out (20 s), but never a third.
+MAX_CALL_SECONDS = 40.0
+
+
+def _retry_seconds(response: httpx.Response) -> float | None:
+    """How long the provider asks us to wait (the Retry-After header, in seconds), if it says."""
+    value = response.headers.get("retry-after")
+    if value:
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            return None
+    return None
 
 
 class OpenAICompatibleProvider:
@@ -60,9 +81,10 @@ class OpenAICompatibleProvider:
         temperature: float = 0.2,
         max_tokens: int = 1024,
         timeout_seconds: float = 20.0,
-        max_retries: int = 1,
+        max_retries: int = 2,
         transport: httpx.BaseTransport | None = None,  # tests inject a fake transport
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.name = name
         self.model = model
@@ -72,6 +94,7 @@ class OpenAICompatibleProvider:
         self._max_tokens = max_tokens
         self._max_retries = max_retries
         self._sleep = sleep
+        self._clock = clock
         self._client = httpx.Client(timeout=timeout_seconds, transport=transport)
 
     def __repr__(self) -> str:  # never show the key
@@ -101,19 +124,24 @@ class OpenAICompatibleProvider:
         started = time.perf_counter()
         data = self._post_with_retry(payload)
         response = self._parse(data)
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        # Token counts (never content) make the per-minute limit visible in the server log.
         logger.info(
-            "LLM %s/%s answered in %.0f ms (tool_calls=%d, finish=%s)",
+            "LLM %s/%s answered in %.0f ms (tool_calls=%d, finish=%s, tokens in=%s out=%s)",
             self.name, self.model, (time.perf_counter() - started) * 1000,
             len(response.tool_calls), response.finish_reason,
+            usage.get("prompt_tokens", "?"), usage.get("completion_tokens", "?"),
         )
         return response
 
     # ---------- HTTP ----------
 
     def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        started = self._clock()
         attempt = 0
         while True:
-            delay = RETRY_DELAY_SECONDS
+            backoff = RETRY_DELAY_SECONDS * (2 ** attempt)  # 1 s, 2 s, 4 s ...
+            asked: float | None = None
             try:
                 http_response = self._client.post(
                     self._url, json=payload, headers={"Authorization": f"Bearer {self._api_key}"}
@@ -128,19 +156,28 @@ class OpenAICompatibleProvider:
                         return http_response.json()
                     except ValueError:
                         raise LLMBadResponseError(f"{self.name}: response body was not JSON") from None
-                error = self._error_for(http_response)
-                delay = self._retry_after(http_response) or delay
+                asked = _retry_seconds(http_response)
+                error = self._error_for(http_response, asked)
 
-            retryable = isinstance(error, (LLMRateLimitError, LLMUnavailableError))
-            if retryable and attempt < self._max_retries:
-                attempt += 1
-                logger.warning("LLM call failed (%s); retrying in %.1fs", error.detail, delay)
-                self._sleep(delay)
-                continue
-            logger.warning("LLM call failed: %s", error.detail)
-            raise error
+            if not isinstance(error, (LLMRateLimitError, LLMUnavailableError)):
+                logger.warning("LLM call failed: %s", error.detail)
+                raise error
+            delay = asked if asked is not None else backoff
+            spent = self._clock() - started
+            if attempt >= self._max_retries or delay > MAX_WAIT_SECONDS or spent + delay > MAX_CALL_SECONDS:
+                # Retrying now would only be refused again, or would hold the student too long:
+                # fail with a message that says roughly when to try again.
+                if asked is not None and delay > MAX_WAIT_SECONDS:
+                    logger.warning("LLM call failed: %s (asked to wait %.0f s: too long, not retrying)", error.detail, asked)
+                else:
+                    logger.warning("LLM call failed after %d retries: %s", attempt, error.detail)
+                raise error
+            attempt += 1
+            logger.warning("LLM call failed (%s); retry %d in %.1fs", error.detail, attempt, delay)
+            notify_wait(delay)
+            self._sleep(delay)
 
-    def _error_for(self, response: httpx.Response) -> LLMError:
+    def _error_for(self, response: httpx.Response, retry_after: float | None = None) -> LLMError:
         status = response.status_code
         error_type = ""
         try:
@@ -156,18 +193,10 @@ class OpenAICompatibleProvider:
         if status == 404 or error_type in ("model_not_found", "model_decommissioned"):
             return LLMConfigError(detail)
         if status == 429:
-            return LLMRateLimitError(detail)
+            return LLMRateLimitError(detail, retry_after=retry_after)
         if status >= 500:
             return LLMUnavailableError(detail)
         return LLMBadResponseError(detail)  # e.g. 400 "tool_use_failed": the model produced a broken tool call
-
-    @staticmethod
-    def _retry_after(response: httpx.Response) -> float | None:
-        value = response.headers.get("retry-after")
-        try:
-            return min(float(value), MAX_RETRY_AFTER_SECONDS) if value else None
-        except ValueError:
-            return None
 
     # ---------- parsing ----------
 

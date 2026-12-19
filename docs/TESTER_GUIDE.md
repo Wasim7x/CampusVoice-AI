@@ -30,6 +30,8 @@ breaks, that is exactly what we want to know.
   You can also ask her to switch, for example "Ab Hindi mein batao".
 - **Check a ticket** (in text chat) looks up a ticket by its ID.
 - **Settings** (top right) has the speaking speed and a few voice options. You shouldn't need them.
+- **"The AI service is busy for a moment"** can appear if you ask several questions quickly: the
+  free AI plan limits how much it answers per minute. Just wait; Mira answers by herself.
 
 Please try **talking to Mira** for at least two of the tasks below.
 
@@ -39,7 +41,7 @@ You can use the example wording or your own words.
 
 | # | Task | Example |
 |---|---|---|
-| 1 | Ask a placement-related question in English | "Are there any AI internships for the 2027 batch?" |
+| 1 | Ask a placement-related question in English, then ask about one of the answers | "Are there any AI internships for the 2027 batch?", then "Tell me more about the first one." |
 | 2 | Ask a question in Hindi or Hinglish, then ask Mira to switch language | "Mujhe placement ke liye kaunse documents chahiye?" or "प्लेसमेंट रजिस्ट्रेशन के लिए क्या करना होता है?", then "Please answer in English now." |
 | 3 | Ask for a company's eligibility requirement | "What is the CGPA requirement for Demo Vision AI?" |
 | 4 | Ask something it has no verified information about | "What is the minimum CGPA for Google this year?" |
