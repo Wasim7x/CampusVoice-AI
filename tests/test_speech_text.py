@@ -137,9 +137,10 @@ def test_chat_response_carries_the_spoken_copy():
     app.state.llm = ScriptedLLM("**Demo Tech** (DEMO DATA): apply at https://demo.example.com/apply by 2026-12-31.")
     with TestClient(app) as client:
         body = client.post("/api/chat", json={"session_id": SESSION, "message": "AI internships?"}).json()
-    assert body["reply"].startswith("**Demo Tech**")  # what is shown is untouched
+    assert body["reply"].startswith("**Demo Tech**")  # what is shown keeps its formatting
+    # The "(DEMO DATA)" tag is dropped by the agent (test_welcome_and_disclaimers.py), so it isn't read out.
     assert body["speech_text"] == (
-        "Demo Tech (demo data): apply at the link shown on screen by 31 December 2026."
+        "Demo Tech: apply at the link shown on screen by 31 December 2026."
     )
 
 

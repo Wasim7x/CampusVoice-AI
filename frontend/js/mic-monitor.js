@@ -96,6 +96,28 @@ export function monitorAllowed() {
   return !mobile && Boolean(navigator.mediaDevices?.getUserMedia && AudioContextImpl);
 }
 
+function micError(err) {
+  const map = {
+    NotAllowedError: "permission-denied", SecurityError: "permission-denied", NotFoundError: "no-microphone",
+    OverconstrainedError: "no-microphone", NotReadableError: "mic-busy",
+  };
+  return voiceError(map[err?.name] || "failed");
+}
+
+/**
+ * Where there is no monitor (phones): ask for the microphone and release it at once, so a denied
+ * microphone is found before Mira speaks. Rejects with the same errors as openMicMonitor.
+ */
+export async function requestMicAccess() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    throw micError(err);
+  }
+  stream.getTracks().forEach((track) => track.stop());
+}
+
 /**
  * Open the microphone and start measuring. Resolves to { arm(onVoice), disarm(), stop() }.
  * Rejects with a VoiceError (permission-denied, no-microphone, mic-busy, failed).
@@ -112,11 +134,7 @@ export async function openMicMonitor({ onLevel = () => {}, options = {} } = {}) 
     });
   } catch (err) {
     context.close().catch(() => {});
-    const map = {
-      NotAllowedError: "permission-denied", SecurityError: "permission-denied", NotFoundError: "no-microphone",
-      OverconstrainedError: "no-microphone", NotReadableError: "mic-busy",
-    };
-    throw voiceError(map[err?.name] || "failed");
+    throw micError(err);
   }
   if (context.state === "suspended") context.resume().catch(() => {});
 

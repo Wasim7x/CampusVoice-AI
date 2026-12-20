@@ -117,6 +117,61 @@ test("Mira's greeting is spoken first, in English, then she listens", async () =
   conversation.end();
 });
 
+test("the greeting waits for the microphone: it is said only once the monitor is open, then listening starts", async () => {
+  const order = [];
+  let openMic;
+  const { conversation, log } = setup({
+    openMonitor: () => new Promise((resolve) => { openMic = () => { order.push("mic ready"); resolve(null); }; }),
+    onGreeting: () => order.push("greeting"),
+  });
+  conversation.start({ greeting: "Hi! I'm Mira." });
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(log.spoken.length, 0, "nothing is said while the microphone permission is pending");
+  assert.equal(conversation.snapshot().phase, "starting");
+  openMic();
+  await waitUntil(phaseIs(conversation, "listening"), "listening");
+  assert.deepEqual(order, ["mic ready", "greeting"]);
+  assert.deepEqual(log.spoken, [{ text: "Hi! I'm Mira.", language: "en" }]);
+  assert.equal(log.listens.length, 1, "listening starts after the greeting, once");
+  conversation.end();
+});
+
+test("a denied microphone means no greeting and no listening; after it is allowed the greeting plays once", async () => {
+  let denied = true;
+  let greetings = 0;
+  const { conversation, log } = setup({
+    openMonitor: async () => {
+      if (denied) throw new FakeVoiceError("permission-denied", "Microphone permission is required.");
+      return null;
+    },
+    onGreeting: () => { greetings += 1; },
+  });
+  conversation.start({ greeting: "Hi! I'm Mira." });
+  await waitUntil(phaseIs(conversation, "error"), "error");
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(log.spoken.length, 0, "no greeting");
+  assert.equal(log.listens.length, 0, "no listening");
+  assert.equal(greetings, 0, "the greeting is not used up");
+
+  denied = false; // the student allows the microphone and taps "Try again"
+  conversation.resume();
+  await waitUntil(phaseIs(conversation, "listening"), "listening");
+  assert.deepEqual(log.spoken, [{ text: "Hi! I'm Mira.", language: "en" }]);
+  assert.equal(greetings, 1);
+  conversation.end();
+});
+
+test("with Mira muted, the greeting is not spoken and listening starts", async () => {
+  let greetings = 0;
+  const { conversation, log } = setup({ onGreeting: () => { greetings += 1; } });
+  conversation.setSpeakerMuted(true);
+  conversation.start({ greeting: "Hi! I'm Mira." });
+  await waitUntil(phaseIs(conversation, "listening"), "listening");
+  assert.equal(log.spoken.length, 0);
+  assert.equal(greetings, 0, "not counted as said, so a later session can still greet");
+  conversation.end();
+});
+
 test("the reply is spoken in the language the agent answered in", async () => {
   const { conversation, log } = setup({
     heard: ["मुझे प्लेसमेंट के बारे में बताओ"],

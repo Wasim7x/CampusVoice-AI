@@ -18,7 +18,7 @@ breaks, that is exactly what we want to know.
 
 ## How to use it
 
-- **Talk to Mira:** press **Start talking to Mira** (or **Start conversation**), and allow the
+- **Talk to Mira:** press **Start conversation** (Mira introduces herself), and allow the
   microphone if the browser asks. Speak, then pause: after a moment Mira answers out loud and then
   listens again. There is no Send button in a voice conversation. Speak as you normally would: a
   short pause to think in the middle of a sentence is fine.

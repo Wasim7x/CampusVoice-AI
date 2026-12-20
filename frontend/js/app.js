@@ -5,7 +5,7 @@
 // between voice and text never loses context: there is only one conversation to begin with, and
 // the server-side agent behind it is the same for both.
 //
-//   welcome  Mira introduces herself (spoken when the browser allows it); start voice or text.
+//   welcome  silent; "Start conversation" opens voice mode, where Mira introduces herself first.
 //   voice    hands-free conversation: listen -> think -> speak -> listen (conversation.js).
 //   text     the chat: typing, optional dictation, cards, sources, ticket lookup.
 //
@@ -19,7 +19,7 @@ import { clearSession, getHealth, getTicketStatus, sendChat } from "./api.js";
 import { collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } from "./cards.js";
 import { VoiceConversation } from "./conversation.js";
 import { renderRichText } from "./format.js";
-import { monitorAllowed, openMicMonitor } from "./mic-monitor.js";
+import { monitorAllowed, openMicMonitor, requestMicAccess } from "./mic-monitor.js";
 import { CONVERSATION_TIMING, VOICE_LANGUAGES, chooseEngine, listen, resolveRecognitionLanguage } from "./stt.js";
 import { SPEEDS, isSpeaking, speak, stopSpeaking, ttsSupported } from "./tts.js";
 
@@ -28,7 +28,6 @@ const STORAGE_KEYS = {
   session: "cc.sessionId",
   history: "cc.history",
   view: "cc.view",
-  welcomed: "cc.welcomeHeard",
   // preferences (localStorage)
   speechLang: "cc.speechLang",
   speakReplies: "cc.speakReplies",
@@ -38,11 +37,11 @@ const STORAGE_KEYS = {
 const MAX_STORED_MESSAGES = 100;
 const HEALTH_INTERVAL_MS = 30000;
 // Mira's spoken introduction: short and natural. What she can do is on screen (the skill list),
-// so she doesn't recite it; she says more only if the student asks.
+// so she doesn't recite it; she says more only if the student asks. She says it only after the
+// student presses "Start conversation" (startFromWelcome), never on page load.
 const WELCOME_TEXT = "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?";
 // The welcome screen already shows "CampusConnect AI assistant" and "Hi, I'm Mira" as headings.
 const WELCOME_SCREEN_TEXT = "How can I help you today?";
-const WELCOME_AUTOPLAY_TIMEOUT_MS = 2500;
 const LANGUAGE_LABELS = { en: "English", hi: "हिन्दी", hinglish: "Hinglish" };
 // HTML lang values, so screen readers read Hindi with a Hindi voice (Hinglish is Hindi in Roman letters).
 const HTML_LANG = { en: "en", hi: "hi", hinglish: "hi-Latn" };
@@ -62,11 +61,9 @@ const els = {
   voiceInterrupt: $("voice-interrupt"),
   // welcome
   welcomeView: $("welcome-view"),
-  welcomeOrb: $("welcome-orb"),
   welcomeText: $("welcome-text"),
   welcomeNote: $("welcome-note"),
   startVoice: $("start-voice"),
-  startVoiceLabel: $("start-voice-label"),
   startText: $("start-text"),
   // voice
   voiceView: $("voice-view"),
@@ -172,7 +169,7 @@ const state = {
   speech: { enabled: false, speed: "normal", item: null, warned: new Set() },
   speechLang: "auto", // optional Settings override for speech recognition
   voiceInterrupt: true,
-  welcome: { heard: false, blocked: false, playing: false, unavailableShown: false },
+  welcome: { heard: false, unavailableShown: false }, // heard: the intro was played in this conversation
   voice: { level: 0, levelTimer: null },
   micBlocked: false, // the browser reports microphone permission as denied for this site
 };
@@ -210,7 +207,6 @@ function loadState() {
   } catch {
     state.history = [];
   }
-  state.welcome.heard = storageGet(STORAGE_KEYS.welcomed) === "yes";
   state.speech.enabled = prefGet(STORAGE_KEYS.speakReplies) === "on";
   state.speech.speed = SPEEDS[prefGet(STORAGE_KEYS.speechSpeed)] ? prefGet(STORAGE_KEYS.speechSpeed) : "normal";
   state.speechLang = VOICE_LANGUAGES[prefGet(STORAGE_KEYS.speechLang)] ? prefGet(STORAGE_KEYS.speechLang) : "auto";
@@ -517,7 +513,6 @@ function setView(view, { focus = true } = {}) {
   els.chatView.hidden = view !== "text";
   storageSet(STORAGE_KEYS.view, view);
 
-  if (view !== "welcome" && state.welcome.playing) stopSpeaking();
   if (view !== "voice" && conversation.active) conversation.end();
   if (view !== "text" && dictationActive()) cancelDictation();
   if (view !== "text") stopTextSpeech();
@@ -541,87 +536,31 @@ function stopTextSpeech() {
 
 // ---------- welcome ----------
 
-function showWelcomeNote(text, { speaking = false, action = null } = {}) {
-  els.welcomeNote.replaceChildren();
-  if (!text) {
-    els.welcomeNote.hidden = true;
-    return;
-  }
-  els.welcomeNote.hidden = false;
-  els.welcomeNote.classList.toggle("welcome-note--speaking", speaking);
-  els.welcomeNote.append(text);
-  if (action) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "btn btn-ghost btn-small";
-    button.textContent = action.label;
-    button.addEventListener("click", action.onClick);
-    els.welcomeNote.append(button);
-  }
-}
-
-/**
- * Mira says her welcome on the welcome screen. On page load browsers usually block audio until the
- * student interacts with the page; that is detected (error or no start within a moment) and the
- * main button becomes "Start conversation", which plays the welcome after the click. The screen
- * never sits silent without saying why.
- */
-async function playWelcome({ fromGesture = false } = {}) {
-  if (!ttsSupported || state.welcome.playing || state.view !== "welcome") return;
-  state.welcome.playing = true;
-  els.welcomeOrb.dataset.state = "greeting";
-  showWelcomeNote("Mira is speaking…", {
-    speaking: true,
-    action: { label: "Stop", onClick: () => stopSpeaking() },
-  });
-  try {
-    const outcome = await speak({
-      id: "welcome",
-      text: WELCOME_TEXT,
-      language: "en",
-      rate: SPEEDS[state.speech.speed] || SPEEDS.normal,
-      startTimeoutMs: fromGesture ? undefined : WELCOME_AUTOPLAY_TIMEOUT_MS,
-      onBoundary: pulseOrb,
-    });
-    markWelcomeHeard();
-    if (outcome.status !== "empty") showWelcomeNote("");
-  } catch (err) {
-    if (!fromGesture && (err.code === "not-allowed" || err.code === "not-started")) {
-      welcomeBlocked();
-    } else {
-      showWelcomeNote(err.message);
-    }
-  } finally {
-    state.welcome.playing = false;
-    els.welcomeOrb.dataset.state = "idle";
-    els.welcomeOrb.style.setProperty("--level", "0");
-    // A problem found while she was speaking (e.g. the microphone is blocked) is shown now, and it
-    // matters more than the autoplay note: voice can't work until it is fixed.
-    updateVoiceAvailability();
-  }
-}
-
-function welcomeBlocked() {
-  state.welcome.blocked = true;
-  els.startVoiceLabel.textContent = "Start conversation";
-  showWelcomeNote("Your browser needs a tap before Mira can speak. Press Start conversation to hear her and begin talking.");
+function showWelcomeNote(text) {
+  els.welcomeNote.textContent = text || "";
+  els.welcomeNote.hidden = !text;
 }
 
 function markWelcomeHeard() {
   state.welcome.heard = true;
-  storageSet(STORAGE_KEYS.welcomed, "yes");
+}
+
+/**
+ * Start a voice session: the only place Mira's introduction is triggered. Called by "Start
+ * conversation" and by the circle after End (or after an error). The welcome screen itself is
+ * silent: nothing plays on page load. The conversation loop (conversation.js) first gets the
+ * microphone; if it is denied she says nothing and the error is shown. Once it is ready she says
+ * the intro (shown as the first message of the transcript), then listens. The intro counts as said
+ * only when it starts (onGreeting), so a denied microphone doesn't use it up; End resets it for
+ * the next session; switching between voice and text never plays it.
+ */
+function startVoiceSession() {
+  startVoiceMode({ greeting: state.welcome.heard || !ttsSupported ? null : WELCOME_TEXT });
 }
 
 function startFromWelcome() {
   if (!voiceAvailable()) return;
-  // Mira greets out loud in voice mode if the welcome hasn't been heard yet (e.g. autoplay was blocked).
-  const greet = !state.welcome.heard && ttsSupported;
-  if (state.welcome.playing) {
-    stopSpeaking();
-    markWelcomeHeard(); // they heard (part of) it and want to talk now
-  }
-  startVoiceMode({ greeting: greet ? WELCOME_TEXT : null });
-  if (greet) markWelcomeHeard();
+  startVoiceSession();
 }
 
 // ---------- voice mode ----------
@@ -649,7 +588,7 @@ function updateVoiceAvailability() {
   els.startVoice.title = available ? "" : voiceUnavailableReason();
   els.voiceModeButton.hidden = !available;
   const problem = !available ? voiceUnavailableReason() : state.micBlocked ? MIC_BLOCKED_TEXT : null;
-  if (problem && state.view === "welcome" && !state.welcome.playing) {
+  if (problem && state.view === "welcome") {
     showWelcomeNote(problem);
     state.welcome.unavailableShown = true;
   } else if (!problem && state.welcome.unavailableShown) {
@@ -707,7 +646,9 @@ async function speakVoiceTurn({ text, language, meta, onStart }) {
 }
 
 async function openVoiceMonitor() {
-  if (!monitorAllowed()) return null;
+  // Phones have no monitor, but the microphone is still asked for (and released) here, so it is
+  // ready, or its error shown, before Mira says anything.
+  if (!monitorAllowed()) return requestMicAccess().then(() => null);
   return openMicMonitor({ onLevel: setMicLevel });
 }
 
@@ -727,6 +668,7 @@ const conversation = new VoiceConversation({
   interruptByVoice: () => state.voiceInterrupt,
   canListen: () => !document.hidden,
   onChange: renderVoice,
+  onGreeting: markWelcomeHeard,
 });
 
 // Never leave an open microphone on a page nobody is looking at.
@@ -761,7 +703,7 @@ function setMicLevel(level) {
 }
 
 function pulseOrb() {
-  const orb = state.view === "welcome" ? els.welcomeOrb : els.voiceOrb;
+  const orb = els.voiceOrb;
   orb.style.setProperty("--level", "0.55");
   clearTimeout(state.voice.levelTimer);
   state.voice.levelTimer = setTimeout(() => orb.style.setProperty("--level", "0"), 140);
@@ -817,7 +759,7 @@ function onOrbClick() {
   const { phase } = conversation.snapshot();
   if (phase === "off" || phase === "error") {
     if (phase === "error") conversation.end();
-    startVoiceMode();
+    startVoiceSession(); // the intro plays if this session hasn't had it yet (e.g. after End)
   } else if (phase === "speaking" || phase === "greeting") conversation.interrupt();
   else if (phase === "listening" || phase === "hearing") conversation.finishTurn();
   else if (phase === "paused") conversation.resume();
@@ -1108,14 +1050,6 @@ async function lookupTicket(event) {
 els.welcomeText.textContent = WELCOME_SCREEN_TEXT;
 els.startVoice.addEventListener("click", startFromWelcome);
 els.startText.addEventListener("click", () => setView("text"));
-// "Start audio playback after the user's first interaction": a tap anywhere else on the welcome
-// screen plays the blocked welcome.
-els.welcomeView.addEventListener("click", (event) => {
-  if (state.welcome.blocked && !state.welcome.heard && !event.target.closest("button")) {
-    state.welcome.blocked = false;
-    playWelcome({ fromGesture: true });
-  }
-});
 
 // Voice
 els.voiceOrb.addEventListener("click", onOrbClick);
@@ -1126,7 +1060,10 @@ els.vcMic.addEventListener("click", () => {
 });
 els.vcSpeaker.addEventListener("click", () => conversation.setSpeakerMuted(!conversation.snapshot().speakerMuted));
 els.vcText.addEventListener("click", () => setView("text"));
-els.vcEnd.addEventListener("click", () => conversation.end());
+els.vcEnd.addEventListener("click", () => {
+  conversation.end();
+  state.welcome.heard = false; // the next start plays the intro again
+});
 els.vcTranscript.addEventListener("click", toggleTranscript);
 els.voiceNoticeAction.addEventListener("click", onNoticeAction);
 
@@ -1186,11 +1123,10 @@ updateMicButton();
 updateVoiceAvailability();
 renderVoice(conversation.snapshot());
 
-// Start where the student was in this tab; a new visit starts with Mira's welcome.
+// Start where the student was in this tab; a new visit starts on the (silent) welcome screen.
 const savedView = storageGet(STORAGE_KEYS.view);
 const hasConversation = state.history.some((m) => m.role === "user");
 setView(savedView === "voice" || savedView === "text" ? savedView : hasConversation ? "text" : "welcome", { focus: false });
-if (state.view === "welcome" && !state.welcome.heard) playWelcome();
 
 refreshHealth();
 setInterval(refreshHealth, HEALTH_INTERVAL_MS);

@@ -68,40 +68,112 @@ const view = (page) => page.evaluate(() => document.body.dataset.view);
 const logTexts = (page) => page.$$eval("#chat-log .msg", (ms) => ms.map((m) => `${m.className}|${m.querySelector(".msg-bubble").textContent}|${m.querySelector(".msg-meta span").textContent}`));
 
 const scenarios = {
-  async welcome_autoplay_blocked() {
-    const { page, context, errors } = await newPage({ blockUntilGesture: true });
+  // The welcome screen is silent. This browser even allows autoplay (--autoplay-policy=
+  // no-user-gesture-required), so silence here means the app never tries to speak on load. A tap on
+  // the page, a reload or text chat doesn't make Mira speak either: only Start conversation does
+  // (voice_loop_and_mode_switching).
+  async welcome_silent_until_start() {
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    const spokenCount = () => page.evaluate(() => window.__spoken.length);
     await page.waitForSelector("#welcome-view:not([hidden])");
     check("welcome: view shown on a new visit", (await view(page)) === "welcome");
     check("welcome: Mira named in heading", (await page.textContent("#welcome-title")).includes("Mira"));
     check("welcome: short intro text on screen", (await page.textContent("#welcome-text")) === "How can I help you today?");
-    await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
-    check("welcome: blocked autoplay turns button into 'Start conversation'", (await page.textContent("#start-voice-label")) === "Start conversation");
-    const note = await page.textContent("#welcome-note");
-    check("welcome: note explains the browser needs a tap", note.includes("needs a tap"), note);
-    const spoken = await page.evaluate(() => window.__spoken);
-    check("welcome: autoplay was attempted and blocked (not silent failure)", spoken.length === 1 && spoken[0].blocked);
+    check("welcome: the main button says 'Start conversation'", (await page.textContent("#start-voice-label")) === "Start conversation");
+    await sleep(3000); // longer than any start-up work
+    check("welcome: nothing is spoken on page load", (await spokenCount()) === 0, JSON.stringify(await page.evaluate(() => window.__spoken)));
+    check("welcome: no note on screen", !(await page.isVisible("#welcome-note")));
+    const landing = await page.innerText("#welcome-view");
+    const stopButtons = await page.locator("#welcome-view button", { hasText: "Stop" }).count();
+    check("welcome: no 'Mira is speaking' status and no Stop button", !landing.includes("Mira is speaking") && stopButtons === 0, landing.slice(0, 120));
     await page.screenshot({ path: path.join(SHOTS, "welcome_desktop.png") });
 
-    // Tap on the background: the welcome plays now.
-    await page.mouse.click(20, 400);
-    await page.waitForFunction(() => window.__spoken.some((s) => !s.blocked), null, { timeout: 4000 }).catch(() => {});
-    const after = await page.evaluate(() => window.__spoken.filter((s) => !s.blocked));
-    check("welcome: first interaction plays the short welcome", after.length >= 1
-      && after[0].text === "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?", after[0]?.text);
-    check("welcome: an English female voice was chosen for Mira", after[0]?.voice === "Microsoft Heera - English (India)", after[0]?.voice);
+    await page.mouse.click(20, 400); // a tap on the background is not "Start conversation"
+    await sleep(800);
+    check("welcome: a tap on the page doesn't make Mira speak", (await spokenCount()) === 0);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#welcome-view:not([hidden])");
+    await sleep(1500);
+    check("welcome: a reload doesn't make Mira speak", (await spokenCount()) === 0);
+
+    await page.click("#start-text");
+    await sleep(800);
+    check("text first: Continue with text chat opens the chat", (await view(page)) === "text");
+    check("text first: no greeting is played", (await spokenCount()) === 0);
     check("welcome: no page errors", errors.length === 0, errors.join(" | "));
     await context.close();
   },
 
+  // The reported bug: a tab where the old version had already played the intro on load kept
+  // "cc.welcomeHeard" in sessionStorage, so Start conversation went straight to listening.
+  async intro_after_start_despite_old_flag() {
+    const WELCOME = "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?";
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    await page.evaluate(() => sessionStorage.setItem("cc.welcomeHeard", "yes"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#welcome-view:not([hidden])");
+    await sleep(1500);
+    check("old flag: silent on load", (await page.evaluate(() => window.__spoken.length)) === 0);
+    check("old flag: no 'Mira is speaking' note on the welcome screen", !(await page.isVisible("#welcome-note")));
+    await page.click("#start-voice");
+    check("old flag: Start conversation still plays the intro", await waitPhase(page, "greeting", 4000));
+    check("old flag: then listens", await waitPhase(page, ["listening", "hearing"], 15000));
+    const said = await page.evaluate((w) => window.__spoken.filter((s) => s.text === w).length, WELCOME);
+    check("old flag: the intro played exactly once", said === 1, String(said));
+    check("old flag: no page errors", errors.length === 0, errors.join(" | "));
+    await context.close();
+  },
+
+  // Start conversation with the microphone denied: no greeting, no listening, the error is shown.
+  // Allowed and tried again (the circle): the greeting plays once, it is in the transcript, and
+  // listening starts only after it ends. Run on a desktop (microphone monitor) and on a phone (no
+  // monitor: the microphone is asked for before the greeting instead).
+  async mic_denied_then_allowed() {
+    const WELCOME = "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?";
+    for (const device of ["desktop", "phone"]) {
+      const { page, context, errors } = await newPage({ mic: "deny", mobile: device === "phone" });
+      await page.waitForSelector("#welcome-view:not([hidden])");
+      await page.click("#start-voice");
+      check(`${device} denied: error shown`, await waitPhase(page, "error", 5000));
+      const notice = await page.textContent("#voice-notice-text");
+      check(`${device} denied: explains microphone permission`, notice.includes("Microphone permission is required"), notice);
+      await sleep(500);
+      check(`${device} denied: no greeting`, (await page.evaluate(() => window.__spoken.length)) === 0);
+      check(`${device} denied: not listening`, (await page.evaluate(() => window.__recStarts.length)) === 0 && (await phase(page)) === "error");
+
+      await page.evaluate(() => { window.__TEST_CONFIG__.mic = "osc"; }); // the student allows the microphone
+      await page.click("#voice-orb");
+      check(`${device} allowed: Mira greets`, await waitPhase(page, "greeting", 5000));
+      check(`${device} allowed: then listens`, await waitPhase(page, ["listening", "hearing"], 15000));
+      const { said, greetingEnd, firstListen } = await page.evaluate((w) => ({
+        said: window.__spoken.filter((s) => s.text === w).length,
+        greetingEnd: window.__spoken.find((s) => s.text === w)?.endAt,
+        firstListen: window.__recStarts[0]?.at,
+      }), WELCOME);
+      check(`${device} allowed: the greeting played once`, said === 1, String(said));
+      check(`${device} allowed: listening started only after the greeting ended`, greetingEnd && firstListen >= greetingEnd, `${greetingEnd} -> ${firstListen}`);
+      const inTranscript = (await logTexts(page)).filter((l) => l.includes(`|${WELCOME}|`)).length;
+      check(`${device} allowed: the greeting is in the transcript once`, inTranscript === 1, String(inTranscript));
+      check(`${device}: no page errors`, errors.length === 0, errors.join(" | "));
+      await context.close();
+    }
+  },
+
   async voice_loop_and_mode_switching() {
+    const WELCOME = "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?";
+    const intros = (p) => p.evaluate((w) => window.__spoken.filter((s) => s.text === w).length, WELCOME);
+    // blockUntilGesture also records blocked attempts, so 0 means nothing was even tried before the click.
     const { page, context, errors, chatBodies } = await newPage({ blockUntilGesture: true, mic: "osc" });
-    await page.waitForFunction(() => document.getElementById("start-voice-label").textContent === "Start conversation", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForSelector("#welcome-view:not([hidden])");
+    await sleep(1000);
+    check("voice: nothing spoken (or attempted) before the click", (await page.evaluate(() => window.__spoken.length)) === 0);
     await page.evaluate(() => { window.__utterances.push("Hi Mira"); });
     await page.click("#start-voice");
     check("voice: Start conversation opens the voice view", (await view(page)) === "voice");
     check("voice: Mira greets after the click", await waitPhase(page, "greeting", 4000));
-    const greet = await page.evaluate(() => window.__spoken.filter((s) => !s.blocked).map((s) => s.text).join(" "));
-    check("voice: greeting is the welcome text", greet.includes("I'm Mira"));
+    const first = await page.evaluate(() => window.__spoken[0]);
+    check("voice: the greeting is the exact welcome text", first?.text === WELCOME && !first?.blocked, first?.text);
+    check("voice: an English female voice was chosen for Mira", first?.voice === "Microsoft Heera - English (India)", first?.voice);
     check("voice: listens after greeting without any click", await waitPhase(page, ["listening", "hearing"], 15000));
     check("voice: user turn is sent automatically (no Send button)", await waitPhase(page, ["thinking", "speaking"], 8000));
     check("voice: Mira speaks the reply", await waitPhase(page, "speaking", 8000));
@@ -141,6 +213,7 @@ const scenarios = {
     const inTranscript = await page.evaluate(() => document.querySelector("#voice-transcript-panel #chat-log") !== null);
     check("switch back: transcript panel holds the shared chat log", inTranscript);
     check("switch back: listens immediately (no greeting again)", await waitPhase(page, ["listening", "hearing", "thinking"], 4000));
+    check("switch back: the intro was spoken exactly once in this visit", (await intros(page)) === 1, String(await intros(page)));
     await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 3, null, { timeout: 8000 });
     const body2 = JSON.parse(chatBodies[chatBodies.length - 1]);
     check("switch back: spoken message continues the same session", body2.session_id === body0.session_id && body2.input_mode === "voice", body2.message);
@@ -154,11 +227,26 @@ const scenarios = {
     const live = await page.evaluate(() => window.__micStreams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === "live").length);
     check("end: microphone tracks stopped", live === 0, `live tracks: ${live}`);
 
-    // Reload keeps the conversation and the view.
+    // Starting again after End (the circle) plays the intro again, once; the transcript shows it once.
+    await page.click("#voice-orb");
+    check("restart after End: Mira greets again", await waitPhase(page, "greeting", 4000));
+    check("restart after End: then listens", await waitPhase(page, ["listening", "hearing"], 15000));
+    check("restart after End: the intro played once more (2 in this visit)", (await intros(page)) === 2, String(await intros(page)));
+    const introBubbles = (await logTexts(page)).filter((l) => l.includes(`|${WELCOME}|`)).length;
+    check("restart after End: the transcript shows the intro once", introBubbles === 1, String(introBubbles));
+    await page.click("#vc-end");
+
+    // Reload keeps the conversation and the view, silently.
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector("#chat-log .msg--user");
     check("reload: stays in voice view, off until tapped", (await view(page)) === "voice" && (await phase(page)) === "off");
     check("reload: history restored", (await logTexts(page)).filter((l) => l.includes("msg--user")).length === 3);
+    await sleep(800);
+    check("reload: nothing spoken (or attempted) on load", (await page.evaluate(() => window.__spoken.length)) === 0);
+    await page.click("#voice-orb");
+    check("reload: starting with the circle plays the intro once, then listens",
+      (await waitPhase(page, "greeting", 4000)) && (await waitPhase(page, ["listening", "hearing"], 15000)) && (await intros(page)) === 1,
+      String(await intros(page)));
     check("voice/text: no page errors", errors.length === 0, errors.join(" | "));
     await context.close();
   },

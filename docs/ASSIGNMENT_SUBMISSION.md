@@ -64,8 +64,9 @@ language menu, and voice-specific error handling. Things that came up:
   general "reply in the language of the latest message" rule in the prompt beat the per-turn
   instruction. I put the per-turn decision first and said short replies don't switch the language,
   and the re-run answered in Hindi.
-- **Browsers block audio until the user clicks,** so the spoken welcome usually can't play on page
-  load. The page detects this and greets after the first click instead of failing silently.
+- **Browsers block audio until the user clicks,** so a spoken welcome on page load was unreliable,
+  and unexpected sound on load is unwelcome anyway. The welcome screen is now silent, and Mira
+  introduces herself only after **Start conversation** is pressed.
 - **The microphone can't be left open.** The voice loop pauses after repeated silence or errors,
   and when the tab goes to the background.
 - **It is turn-based, not real-time streaming.** It uses the browser's speech recognition and

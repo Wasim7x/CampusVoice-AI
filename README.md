@@ -7,8 +7,8 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 558 automated pytest tests. Three of them run 47 JavaScript unit tests of the voice loop.
-> - 121 headless browser checks, with simulated speech.
+> - 571 automated pytest tests. Three of them run 50 JavaScript unit tests of the voice loop.
+> - 159 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
 >   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
@@ -53,12 +53,14 @@ keeps the history, the language and any ticket in progress.
 
 ## Project overview
 
-A student opens CampusConnect in the browser and Mira greets them, out loud when the browser
-allows it. They can talk to her hands-free or continue in text chat. For example, they might say
+A student opens CampusConnect in the browser and presses **Start conversation**: Mira introduces
+herself out loud and starts listening (the page itself stays silent until then). They can talk to
+her hands-free or continue in text chat. For example, they might say
 "2027 batch ke liye AI wali internship batao". The LLM agent behind Mira then:
 
 1. searches the placement records through a validated tool;
-2. answers in the student's language, showing the records it used and saying they are demo data;
+2. answers in the student's language, showing the records it used (each marked demo data under
+   **Sources**);
 3. speaks the answer, and in a voice conversation listens for the next question.
 
 If the student has a problem, such as an error on the placement registration page, the agent
@@ -81,13 +83,13 @@ honest about what it does and does not know.
 | Feature | How it works |
 |---|---|
 | Voice conversation | Hands-free and turn-based. Mira listens, ends the student's turn after a short pause, answers, speaks and listens again. A tap, or optionally the student's voice, interrupts her. Built on the browser's speech recognition and speech synthesis: it is not a streaming speech-to-speech model |
-| Welcome screen | Mira introduces herself in one short sentence: "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?" If the browser blocks audio until a click, the main button becomes **Start conversation** and she speaks after the click |
+| Welcome screen | Silent until the student chooses. **Start conversation** makes Mira introduce herself in one short sentence ("Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?") and then listen; she says it once per conversation (not again after switching modes; again after **End**). **Continue with text chat** plays nothing |
 | One conversation, two modes | Voice and text share the session, history, agent, tools and confirmation rules. Switching modes at any time keeps the context |
 | Multilingual | English, Hindi (Devanagari) and Hinglish (Roman script), detected automatically for every message. Requests such as "Hindi mein samjhao" are followed, and short replies such as "ok" keep the conversation's language. No language menu to set |
 | Speech recognition | The browser's (default), or Groq Whisper (optional; detects the language from the audio). In text chat, dictation fills the box to check and edit before sending |
 | AI conversation | Groq or Gemini through their OpenAI-compatible APIs, with conversation memory per browser session |
 | Placement retrieval | Structured, filtered search over validated JSON records, using tools. No vector database. Mira first lists matches as "Role – Company" and gives one opportunity's full details when asked ("tell me more about the first one") |
-| Safe information | The model must answer from tool results. Every record is labelled verified or **DEMO DATA**. Unknown facts get "no verified information" |
+| Safe information | The model must answer from tool results. Every record is labelled verified or **DEMO DATA**, shown under **Sources**; replies don't repeat it, but asked "is this official?", Mira says honestly that it is demo data. Unknown facts get "no verified information" |
 | Tool calling | 7 registered tools. Arguments are validated with Pydantic, unknown tools are refused, and the loop is limited to 4 rounds |
 | Ticket creation | Stored in SQLite through the SQLAlchemy ORM. IDs look like `CC-7K4M2Q`. Repeats within 10 minutes are caught as duplicates |
 | User confirmation | Enforced in code: a complete summary, shown in an earlier turn, and a clear yes (word lists for English, Hindi and Hinglish) |
@@ -470,7 +472,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 558 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 571 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```
@@ -525,7 +527,7 @@ The page has three views. They share **one** conversation: the same session, his
 
 | View | What it shows |
 |---|---|
-| **Welcome** | Mira introduces herself, out loud when the browser allows audio. Choose **Start talking to Mira** (or **Start conversation** if the browser needs a click first) or **Continue with text chat** |
+| **Welcome** | Silent. Choose **Start conversation** (Mira introduces herself, then listens) or **Continue with text chat** |
 | **Voice** | Mira's circle, what she is doing ("Listening…", "Thinking…", "Mira is speaking"), a live caption, and **Mute mic · Mute Mira · Text chat · End**. The transcript sits beside it, or behind **Show transcript** on a phone |
 | **Text chat** | The chat, the message box with dictation, the voice-conversation button (sound-wave icon), example questions and **Check a ticket** |
 
@@ -549,7 +551,7 @@ stops speaking in text chat.
 
 ## Talking to Mira (voice conversation)
 
-1. Press **Start talking to Mira** (or the sound-wave button in text chat). The browser asks for the
+1. Press **Start conversation** (or the sound-wave button in text chat). The browser asks for the
    microphone the first time.
 2. Speak. When you pause for about a second and a half, your turn ends: there is no Send button.
    If your words so far sound unfinished ("I want to know about…"), she waits about 3 seconds.
@@ -681,7 +683,7 @@ real microphone and speakers. Try these in Chrome or Edge at http://localhost:80
 
 | Try | Expected |
 |---|---|
-| Open the page for the first time | Mira's welcome is spoken, or **Start conversation** with a note if the browser blocks audio |
+| Open the page for the first time | The welcome screen, silent. Press **Start conversation**: Mira says her one-sentence introduction once, then listens |
 | Start a voice conversation: "Show AI internships for the 2027 batch", then pause | After about 1.5 s of silence Mira answers aloud, in a sentence (not a read-out list), then listens again |
 | Say "I want to know about", pause for two seconds, then "computer vision internships" | One message with the whole sentence, not two |
 | "Achha, ab mujhe eligibility criteria Hindi mein samjhao." | The reply is in Hindi (Devanagari), read by a Hindi voice, or a "No Hindi voice" note |
@@ -753,6 +755,7 @@ Try these in Chrome or Edge at http://localhost:8000, with sound on:
 ## Data notice
 
 The placement records and FAQs shipped with this project are **demo data**. The companies are
-fictional, and nothing in them is a real college notice, eligibility rule or deadline. The
-assistant labels them as demo data in its answers. FAQ answers are general guidance, and students
+fictional, and nothing in them is a real college notice, eligibility rule or deadline. The page
+labels them as demo data under **Sources** and in the welcome-screen note; Mira doesn't repeat
+that in every answer, but says it honestly when asked whether something is official. FAQ answers are general guidance, and students
 should confirm details with their Training & Placement cell.

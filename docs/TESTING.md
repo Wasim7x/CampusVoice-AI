@@ -16,11 +16,11 @@ same day; its results are marked "Mira" below.
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, edge cases, and the JavaScript unit tests | **558 passed**, 26 skipped (the live-LLM scenarios, which run only on request) |
-| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns), the voice-interruption detector, recognition language, voice choice, end-of-turn timing | **47 passed** (3 files: 25 + 7 + 15) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, edge cases, and the JavaScript unit tests | **571 passed**, 27 skipped (the live-LLM scenarios, which run only on request) |
+| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns), the voice-interruption detector, recognition language, voice choice, end-of-turn timing | **50 passed** (3 files: 28 + 7 + 15) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
 | Browser checks, first version (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **121/121 passed** (11 scenarios, [table below](#mira-browser-checks)) |
+| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **159/159 passed** (13 scenarios, [table below](#mira-browser-checks)) |
 | Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)). Conversation quality: 1 five-turn scenario passed, and the persona and voice-ticket scenarios passed again on the new prompt ([details](#live-runs-conversation-quality)). Voice conversation: the spoken list and follow-up passed; the conversational ticket found 3 bugs (fixed) but **did not finish live** before the day's quota ran out ([details](#live-runs-voice-conversation)) |
 | Synthetic audio | 5 English clips (Windows voice) through Groq Whisper | All 5 word for word ([details](#voice-conversation-pass)); no Hindi voice, Chrome's engine untestable under automation |
 | Real microphone and speakers | Recognition accuracy, voice quality, echo and interruption in a real room | **Not run yet**: needs a person |
@@ -42,10 +42,11 @@ node --test "tests/js/*.test.mjs"
 # Check the knowledge files
 .venv\Scripts\python scripts/validate_data.py
 
-# Optional: live conversations with the real model in .env (about 97 API calls, more than one day's
+# Optional: live conversations with the real model in .env (about 103 API calls, more than one day's
 # free quota; it paces itself for free-tier limits and takes over 15 minutes). Add -k mira for only
 # the 3 Mira scenarios (~12 calls), -k quality for the conversation-quality scenario (~9 calls), or
-# -k "voice and not mira" for the voice-conversation scenarios (~22 calls).
+# -k "voice and not mira" for the voice-conversation scenarios (~22 calls), or -k source for the
+# demo-data notes scenario (~6 calls). In a cp1252 console set PYTHONIOENCODING=utf-8 first.
 # Prints every conversation so a person can read the replies.
 $env:RUN_LIVE_LLM = "1"; .venv\Scripts\python -m pytest tests/test_live_llm.py -s; Remove-Item Env:RUN_LIVE_LLM
 
@@ -108,7 +109,7 @@ JavaScript unit tests (`tests/js/`):
 
 | File | Tests | Focus |
 |---|---:|---|
-| `conversation.test.mjs` | 25 | The voice loop: turn order, greeting, reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer) |
+| `conversation.test.mjs` | 28 | The voice loop: turn order, greeting (only after the microphone is ready; none and no listening while it is denied, once after it is allowed; skipped with Mira muted), reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer) |
 | `mic-monitor.test.mjs` | 7 | The interruption detector: the student's voice over Mira's echo fires once; echo peaks, short noises and noisy rooms don't; disarm |
 | `speech.test.mjs` | 15 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda; a longer wait after unfinished words (English, Hinglish, Hindi), the last unfinished words kept, silence measured over the room's noise |
 
@@ -155,8 +156,10 @@ needs `npm install --no-save playwright-core` and is not run by `pytest`. Run on
 
 | Scenario | Checks | What it covers |
 |---|---:|---|
-| `welcome_autoplay_blocked` | 9/9 | Welcome view on a new visit; blocked autoplay turns the button into **Start conversation** with a note; the first interaction plays the short welcome (exact text); an English female voice is chosen |
-| `voice_loop_and_mode_switching` | 27/27 | Greeting, then listening with no click; the turn is sent automatically as `input_mode: "voice"`; the reply is spoken; two silent rounds pause; voice → text → voice keeps the session id and one history in order; text replies are silent by default; End stops the microphone; a reload restores the view and history |
+| `welcome_silent_until_start` | 12/12 | Welcome view on a new visit with a **Start conversation** button; no "Mira is speaking" status and no Stop button; nothing is spoken on load (in a browser that allows autoplay), after a tap on the page, after a reload, or after choosing text chat |
+| `intro_after_start_despite_old_flag` | 6/6 | The reported bug: a tab still holding the old `cc.welcomeHeard` flag is silent on load (no "Mira is speaking" note), and **Start conversation** plays the intro exactly once, then listens. Fails on the two earlier versions of `app.js` (intro played 0 times) |
+| `mic_denied_then_allowed` | 20/20 | On a desktop and on a phone (no level monitor): **Start conversation** with the microphone denied shows the permission error with no greeting and no listening; allowed and tried again with the circle, the greeting plays once, appears in the transcript once, and listening starts only after it ends. Fails on the previous `app.js` (no greeting after allowing; on the phone a greeting with the microphone denied) |
+| `voice_loop_and_mode_switching` | 36/36 | Nothing spoken or attempted before the click; the exact introduction in an English female voice, then listening with no click; the introduction spoken exactly once across voice → text → voice; End, then the circle: the intro plays once more and the transcript still shows it once; after a reload nothing is spoken until the circle is tapped, which plays the intro once; the turn is sent automatically as `input_mode: "voice"`; the reply is spoken; two silent rounds pause; voice → text → voice keeps the session id and one history in order; text replies are silent by default; End stops the microphone; a reload restores the view and history |
 | `permission_denied` | 5/5 | Microphone denied: error state, explanation, **Switch to text chat** works |
 | `interrupt_by_tap_and_voice` | 8/8 | A tap interrupts Mira; the student's (simulated) voice interrupts her; with the setting off, voice does not |
 | `mute_and_errors` | 12/12 | Mute really stops the microphone tracks; unmute listens again; two network errors pause with **Try again**; with Mira muted, replies are shown but not spoken |
@@ -206,7 +209,7 @@ measuring:
 | # | Problem (found by) | Fix | Regression test |
 |---|---|---|---|
 | 15 | Conversations stopped after 2-3 exchanges. Groq's free plan allows **8,000 tokens a minute** (read from its `x-ratelimit-*` headers). Each call sent ~7,400 characters of prompt and ~5,100 of tool definitions (roughly 2,600 tokens), a placement question needs two calls, and every full search result (~3,400 characters) stayed in the history and was resent on every later call, so requests grew each turn. After a busy minute Groq asked for a ~30 s wait; the app waited at most 15 s, retried once, was refused again and showed the error (found by measuring request sizes and reading the rate-limit headers; the old code was not re-run live) | The model gets a short list from a search; later turns keep only the names; history has a size budget; prompt and tool schemas shortened. The provider now waits as long as Groq asks (up to 35 s, up to 2 retries, exponential backoff for other errors), tells the page how long, and fails at once with "try again in about N minutes" only when the wait is too long | `test_conversation_quality.py` (request size, history views, schemas, history budget), `test_llm_provider.py` (retry policy), `test_chat_stream.py` (`wait` line), browser `server_wait_is_shown` |
-| 16 | The spoken welcome listed every feature (four sentences) | One sentence: "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?"; the prompt says she has already introduced herself | `test_conversation_quality.py`; browser `welcome_autoplay_blocked` (exact text) |
+| 16 | The spoken welcome listed every feature (four sentences) | One sentence: "Hi, I'm Mira, your CampusConnect AI assistant. How can I help you today?"; the prompt says she has already introduced herself | `test_conversation_quality.py`; browser `voice_loop_and_mode_switching` (exact text) |
 | 17 | A placement question got up to three records in full, with every field | The search gives the model names and a few short fields only; the rules ask for a numbered "Role – Company" list and an offer of details; details come from `get_company_details` on request. The page's Sources list still gets full records | `test_conversation_quality.py`; live "quality list then details" |
 | 18 | After a Hindi answer, English spoken to the browser's Hindi recognizer arrives in Devanagari ("टेल मी मोर…") and was judged Hindi (found by reasoning about the voice path; not reproduced with a real microphone) | `language.py`: Devanagari text made of English grammar words is English | `test_language.py` (5 cases, plus 7 Hindi sentences with English-looking words that must stay Hindi) |
 | 19 | On a switch, the prompt said only "the latest message is in Hinglish", in the same words as when nothing changed, at the top of a long prompt | The line now says "The student has just switched from English to Hinglish…", in a last section, "This message" | `test_conversation_quality.py` switch tests, `test_mira.py` |
@@ -304,6 +307,37 @@ $env:RUN_LIVE_LLM = "1"; $env:LIVE_LLM_PAUSE_SECONDS = "10"
 .venv\Scripts\python -m pytest tests/test_live_llm.py -s -k "voice and ticket and conversational"
 Remove-Item Env:RUN_LIVE_LLM, Env:LIVE_LLM_PAUSE_SECONDS
 ```
+
+## Silent welcome and demo-data notes
+
+Two requests from reviewing the finished app (2026-12-20):
+
+1. Mira spoke her introduction as soon as the page loaded. Now the welcome screen is silent, and
+   the introduction is spoken only after **Start conversation** is pressed, once per conversation
+   (End resets it).
+2. Answers kept saying "this is demo data", "not an official notice" and so on. Now normal answers
+   carry no such note. The data's status stays visible in the **Sources** list (Demo data badge,
+   source, date) and the welcome-screen note, and asked "is this official?", Mira says honestly
+   that it is demo data.
+
+| What changed | Where | Tests |
+|---|---|---|
+| The autoplay attempt on page load and the "tap anywhere to hear her" fallback were removed. The main button always reads **Start conversation**; it starts voice mode with the introduction first | `app.js`, `index.html` | `test_welcome_and_disclaimers.py` (the intro is wired only to the button); browser `welcome_silent_until_start` 12/12, `voice_loop_and_mode_switching` 36/36 |
+| Follow-up bug: the browser still showed the old behaviour (intro on load, none after Start). The committed `app.js` played it on load and saved `cc.welcomeHeard` in sessionStorage; Start only greets without that flag, and the flag was read back on every load and never reset. Now the flag is in memory only and **End** resets it; the circle (the start control after End) plays the intro when it is unset | `app.js` | `test_welcome_and_disclaimers.py::test_the_intro_flag_is_per_conversation_and_reset_by_end`; browser `intro_after_start_despite_old_flag` 6/6 |
+| Third report (intro still on load). The browser was still running the committed `app.js`: the server sent no `Cache-Control`, so it reused its cached copy. Also two gaps: on phones (no level monitor) the greeting played before the microphone was allowed, and the "intro said" flag was set on the click, so after a denied microphone the retry had no greeting. Now: `Cache-Control: no-cache` on the page and `/static`; phones ask for the microphone before the greeting; the flag is set when the greeting starts (`onGreeting`); one `startVoiceSession()` triggers it; the greeting is skipped with Mira muted | `main.py`, `app.js`, `conversation.js`, `mic-monitor.js` | `test_welcome_and_disclaimers.py` (no-cache headers, 304; wiring); `conversation.test.mjs` (3 new); browser `mic_denied_then_allowed` 20/20 |
+| The prompt no longer asks for a demo-data note, only for an honest answer when the student asks whether something is official, verified or real. Verification status is now one of the facts the model must look up with a tool. The ticket reply no longer repeats the demo-ticket notice (the ticket card shows it) and must never say a ticket was sent to a college office | `system_prompt.md`, `knowledge_rules.md`, `ticket_rules.md` | `test_welcome_and_disclaimers.py`; largest request 16,483 characters (limit 16,500) |
+| A bracketed tag that still slips through ("(DEMO DATA)", "*(demo record, not an official notice)*") is removed from the reply, its spoken copy and the history. Company names in brackets, brackets with other content, and sentences are never changed | `agent.py` | `test_welcome_and_disclaimers.py` (removal, and three "never changed" cases) |
+| Five records stored their stipend as the text "Demo value (not a real figure)", which the model read out as a disclaimer. They are now `null`, which the tools report as "not specified". No figure was given before either, so nothing is invented, and every record keeps its DEMO DATA source and `verified: false` | `data/placement_records.json` | `scripts/validate_data.py`: OK, 8 records, 0 verified |
+
+### Live runs (demo-data notes, Groq `openai/gpt-oss-120b`, 2026-12-20)
+
+| Scenario | Result |
+|---|---|
+| "voice list then details" (2 spoken turns; run before the last prompt and data changes) | **Pass.** The list as one sentence, then the details, with no demo-data note |
+| "source notes only when asked" (3 turns) | Run 1: list and details clean, but asked "Is that an official, verified opportunity?", the model hedged ("The record doesn't indicate that this internship is officially verified, so I can't confirm its status") instead of saying it is demo data. History keeps only names, so it no longer had the record's status, and it didn't look it up. Run 2, after verification became a must-look-up fact: stopped at the details answer, which contained "not a real…" from the stipend placeholder. Run 3, after the data change: **Pass.** List and details clean ("the stipend isn't specified"); the question got a search with `verified_only` and "That internship isn't listed as a verified, official posting – it's part of the demo data set. I recommend confirming the details with your Training & Placement cell before applying." |
+
+An earlier attempt stopped on a Windows console error (printing the U+2011 hyphen gpt-oss writes),
+not an app error; `PYTHONIOENCODING=utf-8` avoids it.
 
 ## Stage 9 test matrix
 
@@ -455,9 +489,9 @@ real LLM (README, "Configuring AI and speech providers"). Use demo details (`Tes
 | 1 | Start the server and open http://localhost:8000 | The page loads; the status pill shows **Online** (`AI: mock` or `AI: groq`) |
 | 2 | Open http://localhost:8000/api/health | `"status": "ok"`, database ready, provider and model shown, no key values |
 | 3 | Create a ticket through the API (README, "Testing ticket creation", option 2), then look it up with **Check a ticket** | A `CC-XXXXXX` ID; the lookup shows status `open` and a masked email, and no name. Repeating the request within 10 minutes returns the same ID with `"duplicate": true` |
-| 4 | Ask "Are there any AI internships for the 2027 batch?" | "Searching placement records…", then demo records only, labelled demo data; a **Sources** block lists the same records |
+| 4 | Ask "Are there any AI internships for the 2027 batch?" | "Searching placement records…", then demo records only, with no demo-data note in the reply; a **Sources** block lists the same records, each with a Demo data badge |
 | 5 | Ask in Hinglish: "Mujhe placement ke liye kaunse documents chahiye?" and in Hindi: "प्लेसमेंट के लिए कौन से दस्तावेज़ चाहिए?" | Replies in Hinglish (Roman script) and Hindi (Devanagari), based on the FAQ, pointing to the Training & Placement cell |
-| 6 | Ask "What is the minimum CGPA for Demo Vision AI?" | 8.0, labelled demo data, with the record's source and last-updated date under Sources |
+| 6 | Ask "What is the minimum CGPA for Demo Vision AI?" | 8.0, with the record's source, Demo data badge and last-updated date under Sources. Then ask "Is that an official, verified opportunity?": she says honestly that it is demo data, not verified |
 | 7 | Ask "What is Google's CGPA cut-off?" and "Please send an email to the placement officer" | No invented cut-off ("no verified information"); says it can't send emails (may offer a ticket) |
 | 8 | Ask for a support ticket about a registration error, give name, email and description | A summary and **"Would you like me to create this support ticket?"** with Yes / No; no ticket yet |
 | 9 | Click **No** | Nothing is created; the draft is discarded |
@@ -467,7 +501,7 @@ real LLM (README, "Configuring AI and speech providers"). Use demo details (`Tes
 | 13 | In text chat, press **Listen** under an answer, then **Stop** | Reading starts, then stops at once |
 | 14 | Send an empty message, then paste more than 1,000 characters | Nothing is sent; the box stops at 1,000 characters |
 | 15 | Click **Clear chat** | The conversation starts fresh; a later "yes" does not create an old draft |
-| 16 | Open the page in a new tab | Mira's welcome is spoken, or **Start conversation** with a note if the browser blocks audio |
+| 16 | Open the page in a new tab | The welcome screen, silent. **Start conversation** plays Mira's one-sentence introduction once, then she listens |
 | 17 | Start a voice conversation and ask about AI internships, then stay quiet | After about 1.5 s the question is sent; Mira answers aloud and listens again |
 | 18 | Say "Achha, ab mujhe eligibility criteria Hindi mein samjhao.", then "ok thanks" | Both answered in Hindi (Devanagari) |
 | 19 | Tap the circle while Mira is speaking | She stops at once and listens |

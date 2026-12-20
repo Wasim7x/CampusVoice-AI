@@ -69,9 +69,6 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   AI-service failures, and whenever the tab goes to the background, the conversation pauses until
   the student taps. That is deliberate (no unattended open microphone), but it means a tap is needed
   to continue.
-- **Audio autoplay.** Most browsers block Mira's spoken welcome until the student clicks. The page
-  detects this and greets after the click, but a first-time visitor usually sees, not hears, the
-  welcome.
 - **Microphone permission is checked up front only where the browser supports it** (the
   Permissions API, for example Chrome and Edge). Elsewhere, a blocked microphone is found when voice
   starts.

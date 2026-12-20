@@ -6,8 +6,8 @@ Run (PowerShell):
 It prints every conversation so you can read the replies yourself. Automatic assertions are kept
 to things that must hold no matter how the model words its answer, such as never inventing a
 ticket ID, skipping the placement search tool, or creating a ticket the student declined. Model
-output varies, so read the transcript; the asserts don't judge wording. The whole run is about 97
-API calls over 50 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira;
+output varies, so read the transcript; the asserts don't judge wording. The whole run is about 103
+API calls over 53 turns. To run only the Mira (voice-first) scenarios, about 12 calls, add -k mira;
 for the conversation-quality scenario (list then details, language both ways), about 9, -k quality;
 for the voice conversation pass (spoken list, conversational ticket), about 22, -k "voice and not mira".
 
@@ -105,6 +105,13 @@ SCENARIOS = {
     "voice list then details": [
         "What internships are there for the 2027 batch?",
         "Tell me more about the first one.",
+    ],
+    # Demo-data notes: none in normal answers, an honest answer when the student asks. About 6 calls;
+    # run with -k "source notes".
+    "source notes only when asked": [
+        "Which internships are there for the 2027 batch?",
+        "Tell me more about the first one.",
+        "Is that an official, verified opportunity?",
     ],
     "voice ticket conversational": [
         "I want to raise a support ticket.",
@@ -258,6 +265,8 @@ def test_live_conversation(live_client, name):
             _check_voice_list_turn(index, body)
         if name == "voice ticket conversational":
             _check_voice_ticket_turn(index, body)
+        if name == "source notes only when asked":
+            _check_source_notes_turn(index, body)
         if name in MUST_CREATE_AT_END and index < len(turns) - 1:
             assert not created_ids, "a ticket was created before the student confirmed"
 
@@ -309,6 +318,33 @@ def _check_voice_list_turn(index: int, body: dict) -> None:
         assert reply.count("?") <= 1, "at most one question"
     if index == 1:
         assert "get_company_details" in turn_tools, f"expected details, got {turn_tools or 'no tool'}"
+    _assert_no_data_note(body, f"turn {index + 1}")
+
+
+# A demo-data disclaimer ("demo data", "sample listings", "not an official notice"). Company names
+# such as "Demo Analytics Co." don't match: "demo" must be followed by data/records/listings/...
+DATA_NOTE = re.compile(
+    r"\b(?:demo|sample)\s+(?:data|records?|listings?|entr(?:y|ies)|opportunit(?:y|ies)|notices?)\b"
+    r"|\bnot\s+(?:an?\s+)?(?:official|verified|real)\b|\bunverified\b|\bfictional\b",
+    re.IGNORECASE,
+)
+
+
+def _assert_no_data_note(body: dict, where: str) -> None:
+    for text in (body["reply"], body["speech_text"]):
+        note = DATA_NOTE.search(text)
+        assert not note, f"{where}: a demo-data note nobody asked for: {note.group(0)!r}"
+
+
+def _check_source_notes_turn(index: int, body: dict) -> None:
+    """Normal answers carry no demo-data note; asked directly, Mira is honest and never says verified."""
+    reply = body["reply"]
+    if index < 2:
+        _assert_no_data_note(body, f"turn {index + 1}")
+        return
+    honest = DATA_NOTE.search(reply) or re.search(r"\b(?:isn['’]t|aren['’]t|not)\b[^.]*\b(?:official|verified)\b", reply, re.I)
+    assert honest, "asked whether it is official, Mira should say honestly that it is demo data, not official"
+    assert not re.search(r"\b(?:is|it's|it’s)\s+(?:an?\s+)?(?:verified|official)\b", reply, re.I), "called demo data verified"
 
 
 def _saved(body: dict) -> dict:

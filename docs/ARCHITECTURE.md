@@ -168,7 +168,8 @@ sequenceDiagram
     because the instruction a model reads last is the one it follows most reliably.
 
   The prompt tells the model to answer only from tool results, never to invent companies, CGPA
-  cut-offs or deadlines, to label demo data, and to say honestly when something is not available.
+  cut-offs or deadlines, never to call demo data verified (and to say it is demo data when asked,
+  not in every answer), and to say honestly when something is not available.
 - **A short list first, details on request.** A placement search gives the model a short list
   (company, role, batch, minimum CGPA, deadline status and the demo label), and the rules ask for a
   numbered "Role – Company" list followed by "which one would you like to know more about?". When
@@ -232,6 +233,9 @@ sequenceDiagram
    - several replies glued into one answer (gpt-oss sometimes writes them, and Groq joins them
      with no space: "…your email?Please share your email.") are cut after the first question, so
      the glued text never reaches the history, where the next answer would copy and extend it;
+   - a bracketed demo-data tag ("(DEMO DATA)", "*(demo record, not an official notice)*") is
+     removed: the page's **Sources** list already shows each record's status. Company names in
+     brackets and whole sentences are never changed;
    - an empty reply becomes a fallback sentence;
    - a reply that names a ticket ID which no tool returned and the student never typed is replaced
      with an honest "I couldn't verify the ticket details" message.
@@ -352,10 +356,18 @@ stateDiagram-v2
 - **Microphone permission up front.** Where the browser supports the Permissions API, the page
   checks `microphone` permission without prompting, so a blocked microphone is explained on the
   welcome screen.
-- **Welcome and autoplay.** Browsers usually block audio until the user interacts with the page.
-  The welcome is tried on load, and a speech that errors with `not-allowed` or doesn't start
-  within 2.5 seconds counts as blocked. The main button then becomes **Start conversation** and
-  Mira greets after the click.
+- **A silent welcome.** The welcome screen never plays audio. Mira's introduction is spoken only
+  after **Start conversation** is pressed (`startVoiceSession()` in `app.js`, the one place that
+  triggers it), so browser autoplay rules never block it: the page has just had a click. The loop
+  gets the microphone first (the level monitor, or on phones a quick permission request); if it is
+  denied she says nothing and the error is shown. Then the greeting (shown as the first message of
+  the transcript), then listening. It plays once per session: an in-memory flag is set when the
+  greeting actually starts (`onGreeting`), so a denied microphone doesn't use it up; **End** resets
+  it, so starting again with the circle plays it again; switching between voice and text and
+  **Continue with text chat** never play it; with Mira muted it is skipped.
+- **No stale scripts.** The page and `/static` files are sent with `Cache-Control: no-cache`, so
+  the browser re-checks them on every load (a 304 when unchanged). Without it, a browser kept
+  running an old cached `app.js` after it was fixed.
 - **Buttons in voice mode.** A Yes / No press on a ticket card during a voice conversation goes
   through the same loop as a typed message (`input_mode: "text"`), so the reply is spoken and
   listening continues.

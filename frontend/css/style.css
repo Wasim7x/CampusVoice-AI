@@ -659,8 +659,6 @@ button.orb:focus-visible { outline: 3px solid var(--color-primary); outline-offs
   color: #7a4f00;
   font-size: 0.88rem;
 }
-.welcome-note--speaking { background: var(--color-primary-soft); color: var(--color-primary); }
-.welcome-note button { margin-left: 0.4rem; }
 .welcome-footnote { margin: 0.4rem 0 0; max-width: 54ch; font-size: 0.8rem; color: var(--color-muted); }
 
 /* ---------- Voice view ---------- */

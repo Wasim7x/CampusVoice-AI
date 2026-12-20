@@ -50,6 +50,20 @@ mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
 
+# The page and its scripts are re-checked by the browser on every load: an unchanged file costs a
+# quick 304, and an updated app.js is never replaced by an old cached copy. Without this header,
+# browsers may keep using a cached script for hours after it changed.
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+class FrontendFiles(StaticFiles):
+    """StaticFiles that sends NO_CACHE with every file."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(NO_CACHE)
+        return response
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -109,12 +123,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(stt.router, prefix="/api")
 
     if FRONTEND_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+        app.mount("/static", FrontendFiles(directory=FRONTEND_DIR), name="static")
         index_file = FRONTEND_DIR / "index.html"
 
         @app.get("/", include_in_schema=False)
         def index() -> FileResponse:
-            return FileResponse(index_file)
+            return FileResponse(index_file, headers=NO_CACHE)
     else:
         logger.warning("Frontend directory not found at %s; serving the API only.", FRONTEND_DIR)
 

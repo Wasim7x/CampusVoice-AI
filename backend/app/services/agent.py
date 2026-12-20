@@ -70,6 +70,15 @@ _GLUED_REPLY = re.compile(
     r"(?:[?!।]|(?<=[A-Za-z]{2})\.|(?<=[0-9)\"'’])\.)"
     r"(?=(?:[A-Z][a-z’'\s]|[\u0900-\u097F])[^\s@/]*(?:\s|$))"
 )
+# A demo-data tag after a name or a list heading: "(DEMO DATA)", "*(demo record, not an official
+# notice)*". The prompt asks for no such notes in normal answers (the page's Sources list shows each
+# record's status, and the student can always ask); this removes the tag form that still slips
+# through, from the screen, the spoken copy and the history. Only a bracketed note made of demo or
+# sample wording goes: "(Demo Company)" is a name and stays, and a sentence answering "is this
+# official?" is never touched.
+_TAG = (r"[*_]*\(\s*(?:demo|sample)(?:\s+(?:data|records?|listings?|entr(?:y|ies)))?"
+        r"(?:\s*[,;:–—-]\s*not\s[^()\n]*)?\s*\)[*_]*")
+_DATA_TAG = re.compile(rf"^[ \t]*{_TAG}[ \t]*|[ \t]*{_TAG}", re.IGNORECASE | re.MULTILINE)
 # Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
@@ -262,7 +271,7 @@ class Agent:
                         state.history_content[len(new_messages) - 1] = later
                 continue
 
-            reply = _first_reply(_plain_id_hyphens((response.content or "").strip()))
+            reply = _without_data_tags(_first_reply(_plain_id_hyphens((response.content or "").strip())))
             break
 
         if not reply:
@@ -325,6 +334,10 @@ def _canonical_id(raw: str) -> str:
 
 def _plain_id_hyphens(text: str) -> str:
     return _ID_WITH_ODD_HYPHEN.sub(r"\1-\2", text)
+
+
+def _without_data_tags(text: str) -> str:
+    return _DATA_TAG.sub("", text).strip()
 
 
 def _first_reply(text: str) -> str:

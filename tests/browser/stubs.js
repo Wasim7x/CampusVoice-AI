@@ -1,6 +1,6 @@
 // Browser stubs for tests/browser/e2e_mira.mjs, injected before the page loads (page.addInitScript).
 // Not part of the app: they stand in for speech recognition, speech synthesis and the microphone.
-// Configure with window.__TEST_CONFIG__ = { blockUntilGesture, voices, mic: "deny" | "osc" | "silent", msPerWord }.
+// Configure with window.__TEST_CONFIG__ = { blockUntilGesture, voices, mic: "deny" | "osc" | "silent", msPerWord, mobile }.
 (() => {
   const cfg = window.__TEST_CONFIG__ || {};
 
@@ -47,7 +47,8 @@
     if (!current) { synth.speaking = false; return; }
     synth.speaking = true;
     const u = current;
-    spoken.push({ text: u.text, lang: u.lang, voice: u.voice && u.voice.name, at: Date.now() });
+    const entry = { text: u.text, lang: u.lang, voice: u.voice && u.voice.name, at: Date.now() };
+    spoken.push(entry);
     setTimeout(() => {
       if (current !== u) return;
       u.onstart && u.onstart({});
@@ -57,6 +58,7 @@
       timer = setTimeout(() => {
         if (current !== u) return;
         current = null;
+        entry.endAt = Date.now();
         u.onend && u.onend({});
         if (!current) next(); // the end handler may already have started the next chunk
       }, Math.max(200, per * words.length));
@@ -133,6 +135,9 @@
   };
 
   // ---------- microphone ----------
+  // cfg.mobile: the page sees a phone (no microphone level monitor). cfg.mic is read on every call,
+  // so a test can switch it (e.g. "deny" -> "osc" when the student allows the microphone).
+  if (cfg.mobile) Object.defineProperty(navigator, "userAgentData", { value: { mobile: true }, configurable: true });
   window.__micStreams = [];
   if (navigator.mediaDevices) {
     navigator.mediaDevices.getUserMedia = async () => {

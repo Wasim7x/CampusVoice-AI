@@ -61,10 +61,12 @@ export class VoiceConversation {
    * @param {() => void} deps.stopSpeaking
    * @param {(text: string, info: {typed: boolean}) => Promise<{reply: string, speechText: string, language: string, meta?: any}>} deps.send
    * @param {() => string} [deps.recognitionLanguage]  language for the next listen ("en" | "hi" | "hinglish" | "auto")
-   * @param {() => Promise<object|null>} [deps.openMonitor]  microphone monitor {arm(onVoice), disarm(), stop()}
+   * @param {() => Promise<object|null>} [deps.openMonitor]  microphone monitor {arm(onVoice), disarm(), stop()};
+   *   it also gets microphone permission, and rejects with {code} when the microphone can't be used
    * @param {() => boolean} [deps.interruptByVoice]
    * @param {() => boolean} [deps.canListen]  false while the page is in the background
    * @param {(snapshot: object) => void} [deps.onChange]
+   * @param {() => void} [deps.onGreeting]  the greeting is starting (the microphone is ready by then)
    */
   constructor(deps) {
     this.deps = {
@@ -73,6 +75,7 @@ export class VoiceConversation {
       interruptByVoice: () => true,
       canListen: () => true,
       onChange: () => {},
+      onGreeting: () => {},
       maxSilentRounds: 2,
       maxErrorRounds: 2,
       maxSendFailures: 2,
@@ -197,8 +200,13 @@ export class VoiceConversation {
   // ---------- the loop ----------
 
   async loop(run, greeting) {
+    // The microphone first: until it is allowed and ready Mira says nothing (a denied microphone
+    // shows the error instead). Then the greeting, then listening.
     if (!(await this.ensureMonitor(run))) return;
-    if (greeting) await this.say(run, { text: greeting, language: "en", phase: "greeting" });
+    if (greeting && !this.state.speakerMuted && run === this.run) {
+      this.deps.onGreeting();
+      await this.say(run, { text: greeting, language: "en", phase: "greeting" });
+    }
 
     let silentRounds = 0;
     let errorRounds = 0;

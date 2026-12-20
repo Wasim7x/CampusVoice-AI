@@ -163,8 +163,7 @@ export function hasVoiceFor(kind) {
  * Speak `text`, replacing anything already playing.
  * Resolves { status: "done" | "stopped" | "empty" }; rejects with a SpeechError when it can't play.
  * `onStart` runs when audio actually begins; `onBoundary` on each word, when the engine reports it.
- * `startTimeoutMs` is how long to wait for audio before calling it a failure (shorter on the welcome
- * screen, where a silent wait usually means the browser blocked autoplay).
+ * `startTimeoutMs` is how long to wait for audio before calling it a failure.
  */
 export function speak({
   id, text, language = "en", rate = SPEEDS.normal, onStart, onBoundary, startTimeoutMs = START_TIMEOUT_MS,
