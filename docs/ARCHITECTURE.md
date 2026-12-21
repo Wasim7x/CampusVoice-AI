@@ -366,8 +366,11 @@ stateDiagram-v2
   it, so starting again with the circle plays it again; switching between voice and text and
   **Continue with text chat** never play it; with Mira muted it is skipped.
 - **No stale scripts.** The page and `/static` files are sent with `Cache-Control: no-cache`, so
-  the browser re-checks them on every load (a 304 when unchanged). Without it, a browser kept
-  running an old cached `app.js` after it was fixed.
+  the browser re-checks them on every load (a 304 when unchanged). The page also links its files
+  as `/static/v-<version>/...`, where the version is a hash of the frontend files, so a copy the
+  browser cached earlier (it may reuse one for hours without asking the server) is never run with a
+  newer page; the scripts' relative imports inherit the versioned folder. Without this, Chrome kept
+  running an old cached `app.js` after it was fixed, even on F5.
 - **Buttons in voice mode.** A Yes / No press on a ticket card during a voice conversation goes
   through the same loop as a typed message (`input_mode: "text"`), so the reply is spoken and
   listening continues.

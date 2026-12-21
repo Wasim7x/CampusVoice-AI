@@ -1,3 +1,5 @@
+import re
+
 from fastapi.testclient import TestClient
 
 from app.core.errors import AppError
@@ -10,7 +12,7 @@ def test_index_served_at_root(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "CampusConnect" in response.text
-    assert 'src="/static/js/app.js"' in response.text
+    assert re.search(r'src="/static/v-[0-9a-f]{12}/js/app\.js"', response.text)  # versioned: see main.py
 
 
 def test_static_assets_have_correct_types(client):

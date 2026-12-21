@@ -15,13 +15,17 @@ Run from the project root:
     .venv\\Scripts\\python -m uvicorn app.main:app --app-dir backend --reload
 """
 
+import hashlib
 import logging
 import mimetypes
+import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
@@ -55,9 +59,31 @@ mimetypes.add_type("image/svg+xml", ".svg")
 # browsers may keep using a cached script for hours after it changed.
 NO_CACHE = {"Cache-Control": "no-cache"}
 
+# The page links its files as /static/v-<version>/..., and the version changes whenever a frontend
+# file changes. Copies a browser cached earlier (for example before NO_CACHE was sent, which it may
+# keep using for hours without asking the server) are then never run with a newer page: the page
+# asks for new URLs. The scripts' relative imports (./conversation.js) inherit the versioned folder.
+VERSION_FOLDER = re.compile(r"v-[0-9a-f]{12}")
+
+
+def frontend_version(directory: Path) -> str:
+    """A short hash of the frontend files' names and contents."""
+    digest = hashlib.sha256()
+    for file in sorted(directory.rglob("*")):
+        if file.is_file():
+            digest.update(file.relative_to(directory).as_posix().encode())
+            digest.update(file.read_bytes())
+    return digest.hexdigest()[:12]
+
 
 class FrontendFiles(StaticFiles):
-    """StaticFiles that sends NO_CACHE with every file."""
+    """StaticFiles that sends NO_CACHE with every file and ignores the version folder:
+    /static/v-<version>/js/app.js serves js/app.js."""
+
+    def get_path(self, scope) -> str:
+        path = super().get_path(scope)
+        folder, sep, rest = path.partition(os.sep)
+        return rest if sep and VERSION_FOLDER.fullmatch(folder) else path
 
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
@@ -127,8 +153,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         index_file = FRONTEND_DIR / "index.html"
 
         @app.get("/", include_in_schema=False)
-        def index() -> FileResponse:
-            return FileResponse(index_file, headers=NO_CACHE)
+        def index() -> HTMLResponse:
+            page = index_file.read_text(encoding="utf-8")
+            page = page.replace('"/static/', f'"/static/v-{frontend_version(FRONTEND_DIR)}/')
+            return HTMLResponse(page, headers=NO_CACHE)
     else:
         logger.warning("Frontend directory not found at %s; serving the API only.", FRONTEND_DIR)
 

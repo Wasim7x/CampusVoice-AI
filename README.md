@@ -7,7 +7,7 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 571 automated pytest tests. Three of them run 50 JavaScript unit tests of the voice loop.
+> - 573 automated pytest tests. Three of them run 50 JavaScript unit tests of the voice loop.
 > - 159 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
@@ -252,6 +252,9 @@ running, open **http://localhost:8000** in Chrome or Edge.
 Don't open `frontend/index.html` directly from disk. The page calls the API on the same server,
 and browsers only allow the microphone on `localhost` or `https`.
 
+After you change the frontend, a normal reload (F5) is enough: the page links its files under a
+version that changes with them, so the browser never runs an old cached script.
+
 ## Configuring AI and speech providers
 
 ### AI model (LLM)
@@ -472,7 +475,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 571 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 573 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```

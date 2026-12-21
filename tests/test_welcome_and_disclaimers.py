@@ -90,6 +90,40 @@ def test_the_page_and_its_scripts_are_never_served_stale(app):
         assert client.get("/api/health").headers.get("cache-control") != "no-cache"  # API untouched
 
 
+def test_the_page_links_versioned_files_so_old_cached_copies_are_never_run(app):
+    """no-cache only reaches copies fetched after it: a browser still held the old app.js (cached
+    without it) and kept running it on F5. The page now asks for /static/v-<version>/..., a URL the
+    old copies were never stored under; the scripts' relative imports inherit the folder."""
+    with TestClient(app) as client:
+        page = client.get("/")
+        assert page.headers["cache-control"] == "no-cache"
+        links = re.findall(r'"(/static/[^"]+)"', page.text)
+        assert links and all(re.fullmatch(r"/static/v-[0-9a-f]{12}/\S+", link) for link in links), links
+        version = links[0].split("/")[2]
+        assert client.get("/").text.count(version) == len(links)  # stable while nothing changes
+
+        app_js = client.get(f"/static/{version}/js/app.js")
+        assert app_js.status_code == 200
+        assert "javascript" in app_js.headers["content-type"]
+        assert app_js.headers["cache-control"] == "no-cache"
+        assert app_js.content == client.get("/static/js/app.js").content  # plain URLs still work
+        assert client.get(f"/static/{version}/js/mic-monitor.js").status_code == 200
+        assert client.get("/static/v-1234/js/app.js").status_code == 404  # only a real version folder
+
+
+def test_the_version_changes_when_a_frontend_file_changes(tmp_path):
+    from app.main import frontend_version
+
+    (tmp_path / "js").mkdir()
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_path / "js" / "app.js").write_text("console.log(1);", encoding="utf-8")
+    before = frontend_version(tmp_path)
+    assert re.fullmatch(r"[0-9a-f]{12}", before)
+    assert frontend_version(tmp_path) == before
+    (tmp_path / "js" / "app.js").write_text("console.log(2);", encoding="utf-8")
+    assert frontend_version(tmp_path) != before
+
+
 def test_the_welcome_button_says_start_conversation():
     html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     assert '<span id="start-voice-label">Start conversation</span>' in html

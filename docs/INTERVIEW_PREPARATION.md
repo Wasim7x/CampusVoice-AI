@@ -340,7 +340,7 @@ before the day's free quota ran out, so the last three fixes rest on scripted te
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 571 automated (`pytest`, scripted fake LLM; includes 50 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 + 1 live scenarios (the conversational ticket did not finish live), 13 first-version browser runs, 159 Mira browser checks, 5 synthetic clips through Whisper |
+| Tests | 573 automated (`pytest`, scripted fake LLM; includes 50 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 + 1 live scenarios (the conversational ticket did not finish live), 13 first-version browser runs, 159 Mira browser checks, 5 synthetic clips through Whisper |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |
