@@ -13,6 +13,8 @@ copy; the text shown on screen is never changed.
   and …". The screen keeps the list; the words are the same, only joined for listening.
 - Headings and longer list items end with a pause, so they don't run together.
 - Ticket IDs are spelled out ("C C 7 K 4 M 2 Q") so a student can write them down.
+- Email addresses are said the way a person reads one out ("wasim underscore khan at gmail dot
+  com"), so a read-back of a heard address can be checked by ear.
 - ISO dates are read as dates ("31 December 2026", "31 दिसंबर 2026").
 - Very long replies are cut at a sentence boundary, followed by "the rest is on screen".
 
@@ -62,6 +64,8 @@ _HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]*", re.MULTILINE)
 _BULLET = re.compile(r"^[ \t]*(?:[-*•+▪◦]|\d{1,2}[.)])[ \t]+", re.MULTILINE)
 _SNAKE_JOIN = re.compile(r"(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])")  # search_placement_records
 _MASKED_EMAIL = re.compile(r"(\w)\*{2,}@")  # d***@example.com from the ticket-status lookup
+_EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_EMAIL_SYMBOLS = {".": " dot ", "_": " underscore ", "-": " dash ", "@": " at "}
 _EMPHASIS = re.compile(r"\*+|_+")
 _TICKET_ID = re.compile(rf"\bCC-([{TICKET_ID_ALPHABET}]{{{TICKET_ID_LENGTH}}})\b", re.IGNORECASE)
 _ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
@@ -93,6 +97,7 @@ def to_speech_text(reply: str, language: Language = "en", max_chars: int = MAX_S
     text = _JSON_LINE.sub("", text)
     text = _JSON_OBJECT.sub("", text)
     text = _INLINE_CODE.sub(r"\1", text)
+    text = _EMAIL.sub(_spoken_email, text)  # before underscores are dropped below
     text = _SNAKE_JOIN.sub(" ", text)
 
     # 2. Links: keep the link text, replace the address itself.
@@ -125,6 +130,12 @@ def to_speech_text(reply: str, language: Language = "en", max_chars: int = MAX_S
     if not spoken:
         return ANSWER_ON_SCREEN[language]
     return _shorten(spoken, language, max_chars)
+
+
+def _spoken_email(match: re.Match[str]) -> str:
+    """priya_7.sharma@college.edu -> "priya underscore 7 dot sharma at college dot edu"."""
+    spoken = re.sub(r"[._@-]", lambda m: _EMAIL_SYMBOLS[m.group(0)], match.group(0))
+    return " ".join(spoken.split())
 
 
 def _speak_lists(text: str, language: Language) -> str:

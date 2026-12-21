@@ -16,11 +16,11 @@ same day; its results are marked "Mira" below.
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, edge cases, and the JavaScript unit tests | **617 passed**, 27 skipped (the live-LLM scenarios, which run only on request) |
-| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns), the voice-interruption detector, recognition language, voice choice, end-of-turn timing, the recognizer session (late words, restarts) | **60 passed** (4 files: 30 + 8 + 7 + 15) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, the ticket form and read-backs, edge cases, and the JavaScript unit tests | **687 passed**, 27 skipped (the live-LLM scenarios, which run only on request) |
+| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns, holding while the ticket form is open), the voice-interruption detector, recognition language, voice choice, end-of-turn timing, the recognizer session (late words, restarts), the ticket form's checks | **71 passed** (5 files: 33 + 8 + 7 + 15 + 8) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
 | Browser checks, first version (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts; simulated speech and microphone | **165/165 passed** (14 scenarios, [table below](#mira-browser-checks)) |
+| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts, the ticket form; simulated speech and microphone | **202/202 passed** (15 scenarios, [table below](#mira-browser-checks)) |
 | Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)). Conversation quality: 1 five-turn scenario passed, and the persona and voice-ticket scenarios passed again on the new prompt ([details](#live-runs-conversation-quality)). Voice conversation: the spoken list and follow-up passed; the conversational ticket found 3 bugs (fixed) but **did not finish live** before the day's quota ran out ([details](#live-runs-voice-conversation)). Conversation flow, 21 Dec: baseline, then after the fixes. The ticket with the name in one go **passed end to end**; with the name in two turns, the name was joined live, and the run stopped on the daily limit. The last three fixes are not yet re-run live ([details](#conversation-flow-end-of-turn-and-natural-replies)) |
 | Synthetic audio | 5 English clips (Windows voice) through Groq Whisper | All 5 word for word ([details](#voice-conversation-pass)); no Hindi voice, Chrome's engine untestable under automation |
 | Real microphone and speakers | Recognition accuracy, voice quality, echo and interruption in a real room | **Not run yet**: needs a person |
@@ -79,6 +79,7 @@ node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 | File | Tests | Focus |
 |---|---:|---|
 | `test_tickets.py` | 59 | Ticket validation, lookup, ID format, duplicates, database errors, persistence, privacy |
+| `test_ticket_form.py` | 69 | Pass 6, Stage 2: Mira offers the form or answering here (details given with the request are kept, and the model can't skip the question by passing `method: "conversation"` itself); the two live conversations of 21 December replayed (a ticket request offers the choice; a form request opens the form); saying "form" (or the model choosing it) opens the form filled in with saved details; the form posts to `POST /api/tickets?session_id=…` (channel `form`, the conversation's draft finished, Mira told the new ID, which then counts as verified); form and conversation tickets have the same structure; field-by-field 422s that keep the draft; duplicates; 409 while Mira is answering; cancel; read-backs of heard names and emails (yes, no, a yes that goes on, moving on without objecting, a correction read back again, typed details not read back, re-sent values, the summary replacing a read-back, a failed turn restoring it); the answer matchers; emails spoken as "at" / "dot" |
 | `test_language.py` | 75 | English / Hindi / Hinglish detection: full sentences, explicit requests ("Hindi mein samjhao"), short messages keeping the conversation's language, the previous language never overriding a clear new one, the brief's example conversation (en → Hinglish → en), spoken Roman Hindi, and English written in Devanagari by a Hindi recognizer |
 | `test_confirmation.py` | 46 | The yes / no / unclear classifier in English, Hindi and Hinglish, including spoken forms ("Yes Mira, create it", "yes Mira but change my email") |
 | `test_stt.py` | 41 | Whisper client, `/api/stt` validation and errors, voice input mode, `language=auto` and the Urdu-script retry |
@@ -110,7 +111,8 @@ JavaScript unit tests (`tests/js/`):
 | File | Tests | Focus |
 |---|---:|---|
 | `listen.test.mjs` | 8 | The browser recognizer session with a fake `SpeechRecognition` and late results: without a level meter "Muhammad … Wasim" still ends as "Muhammad" (the old behaviour, kept on phones); with the student's voice heard, the whole name is kept; a recognizer that ends by itself is restarted and the words kept; an unfinished phrase is kept; no restart before any words; cancel still stops it; the hold rule (`holdTurnMs`) and the per-question timing (`conversationTiming`) |
-| `conversation.test.mjs` | 30 | The voice loop: turn order, greeting (only after the microphone is ready; none and no listening while it is denied, once after it is allowed; skipped with Mira muted), reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer); what Mira asked for (`expects`) reaches the recognizer and is reset by a new conversation; the microphone's voice activity is passed on (none without a monitor) |
+| `ticket-form.test.mjs` | 8 | The ticket form's checks (they mirror the server's rules): cleaning, required fields, name length and letters (Hindi too), email shape, the five categories, description length, the server's 422 details mapped to fields, prefilled details |
+| `conversation.test.mjs` | 33 | The voice loop: turn order, greeting (only after the microphone is ready; none and no listening while it is denied, once after it is allowed; skipped with Mira muted), reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer); what Mira asked for (`expects`) reaches the recognizer and is reset by a new conversation; the microphone's voice activity is passed on (none without a monitor); while the ticket form is open nothing is heard or sent (a tap doesn't end the hold), Mira finishes her sentence first, and afterwards says the result and listens again |
 | `mic-monitor.test.mjs` | 7 | The interruption detector: the student's voice over Mira's echo fires once; echo peaks, short noises and noisy rooms don't; disarm |
 | `speech.test.mjs` | 15 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda; a longer wait after unfinished words (English, Hinglish, Hindi), the last unfinished words kept, silence measured over the room's noise |
 
@@ -171,6 +173,7 @@ needs `npm install --no-save playwright-core` and is not run by `pytest`. Run on
 | `server_wait_is_shown` | 6/6 | A faked slow stream (a `wait` line, a pause, then the answer): text chat and the voice screen both say "Mira will answer in about 20 s", then the answer arrives (and is spoken) with no error |
 | `natural_pauses_and_unsure_words` | 5/5 | Chrome-like recognition results: a breath after "I want to know about" doesn't end the turn and the question is sent whole; a finished sentence still ends after the short pause; a clear transcript is not flagged; a low-confidence one is sent with `speech_uncertain`; no page errors. A mutation (no longer wait) sent "I want to know about" alone and failed 1 check |
 | `answers_are_heard_whole` | 6/6 | Run 21 December 2026. Chrome-like results that arrive late, with replies that carry `expects`: "Muhammad", a 1.9 s pause, "Wasim" is sent as one message; an email said across a recognizer session that ends by itself is kept whole; a mid-sentence pause while the microphone still hears the student is held; a real 1.9 s silence after "thanks" still ends an ordinary turn; no page errors. Against the frontend at `74c9378` (before this change) it failed 4 of 6: "Muhammad" sent alone, the email split in two ("wasim dot khan" / "at gmail dot com"), the sentence cut, and the last check out of step because of the extra messages |
+| `ticket_form` | 37/37 | Run 21 December 2026 (pass 6, Stage 2), with Mira's replies scripted and the real ticket API. Text chat: the choice card; the form opens as a modal with focus on the first empty field; an empty form shows four messages (`aria-invalid` set); a bad email and a short description are explained; review shows exactly what will be sent; **Edit** keeps everything; nothing is sent before **Submit Ticket**; the ticket card shows the real ID, status, category, name, masked email, issue and time, and the ID exists in the database; a field the server refuses is shown under that field; **Cancel** and Esc submit nothing and drop the server's draft; **Answer here in chat** sends that answer. Voice: saying "form please" opens the form with the name already given; listening pauses (explained) and nothing is sent while it is open; afterwards Mira says the ID spelled out and listens again. 360 px: the dialog fits. No page errors |
 
 ## Mira test matrix
 
@@ -382,6 +385,114 @@ mode, through the real `/api/chat`, with a throwaway database. Then the code was
   microphone and Chrome's real recognizer, which can't be automated here.
 - Try it by hand with the README's manual voice checklist: the name with a pause, and a slow
   sentence.
+
+## Ticket form and spoken read-backs (pass 6, Stage 2)
+
+The pass 6 brief asked for a ticket form next to the spoken ticket flow, sharing one ticket
+service, and for a heard name and email to be confirmed before going on.
+
+| # | What changed | How | Tests |
+|---|---|---|---|
+| 40 | **Two ways to raise a ticket.** Asked for a ticket, Mira offers the form or answering here | `prepare_support_ticket` returns `choose_method`; the reply carries `ticket_choice` and `expects: "method"`. Changed after the live reports below: details given with the request are kept but no longer skip the choice; only a request with all four details goes straight to the summary | `test_ticket_form.py` (choice in text and voice wording; details kept) |
+| 41 | **The form.** Name, email, category, description; checked as you go; review, **Edit**, **Submit Ticket**, **Cancel** | `frontend/js/ticket-form.js` (checks mirror the server's; the server decides). It posts to the existing `POST /api/tickets` with `?session_id=…`: same `TicketService.create()`, rules, duplicate window and response; stored with channel `form`. The conversation's draft is finished and Mira is told the new ID. **Cancel** calls `DELETE /api/chat/sessions/{id}/ticket-draft` | `test_ticket_form.py`, `ticket-form.test.mjs`, browser `ticket_form` |
+| 42 | **Choosing the form by voice.** "form please" opens it, filled in with anything already said | The answer to "form or speaking?" is read in code (`match_method`) before the model runs; the model may also pass `method: "form"`. Unclear answers are left to the model | `test_ticket_form.py` (4 phrasings incl. Hindi and Hinglish; 12 matcher cases) |
+| 43 | **Read-backs.** A name or email heard by speech recognition is read back before going on | `TicketDraft.to_check`; the tool's next step says to read it back. The yes / no is checked in code (`classify_readback`): yes moves on, no clears it so it is asked again, and a correction is read back again. Typed details are not read back; going on to the next detail without objecting counts as a yes; when the last detail completes the ticket, the summary is the read-back | `test_ticket_form.py` (13 tests), 4 updated tests in `test_conversation_flow.py` (voice flows now include the read-back) |
+| 44 | **Voice mode while the form is open.** The microphone must not take what the student says nearby as an answer | `VoiceConversation.hold()` / `release()`: listening stops until the form closes; then Mira says "Your ticket has been created. The ticket ID is C C …" (or that nothing was submitted) | `conversation.test.mjs` (3 new), browser `ticket_form` |
+| 45 | **Emails spoken clearly.** The spoken copy turned `wasim_khan@gmail.com` into "wasim khan@gmail.com" | Full addresses are spoken "wasim underscore khan at gmail dot com" | `test_ticket_form.py` (3 cases; masked emails unchanged) |
+
+The request-size guard: prepare's new `method` argument was paid for by a shorter tool description;
+the largest request in the 6-turn conversation went from 16,713 to 16,742 characters (limit 16,800).
+
+**Not verified:**
+
+- **No live LLM run yet.** Groq's daily limit ran out at about 15:51 on 21 December, so whether
+  gpt-oss-120b reads back names and emails as the tool asks, words the form-or-speaking question
+  naturally, and calls `prepare_support_ticket` with `method` is covered only by scripted tests.
+- The browser checks use simulated speech; the read-back of a real recognizer's mistakes has not
+  been tried with a real microphone.
+- One full browser run had a single miss in `answers_are_heard_whole` ("a real 1.9 s silence still
+  ends an ordinary turn", a timing check). It passed 3 of 3 times on its own and in the next full
+  run (202/202); that code path is unchanged by this stage.
+- One run of `ticket_form` once missed "listening continues afterwards"; it was not reproduced in 4
+  later runs or a dedicated repeat of the same duplicate-ticket case.
+
+## The ticket form in real voice use (fix after Stage 2, 21 December 2026)
+
+The Stage 2 report was followed by two real voice conversations that went wrong:
+
+| Student said | Mira said | Expected |
+|---|---|---|
+| "Can you raise the tickets for asking Application link?" | "Sure, could you tell me your name so I can start the ticket?" | the Form / Speaking choice |
+| "Can you give me a form for filling Names and another item?" | "Sure, may I have your full name, please?" | the form, at once |
+
+**How it was traced.** Both messages were replayed through the real agent and the real model
+(Groq `openai/gpt-oss-120b`, voice mode, in-memory database), recording what was sent with each
+call (`tool_choice`), what the model asked for, and the text in Groq's 400 errors. Speech text and
+the page were not the cause: the transcript reached the server as said, and no tool ran, so the page
+was never told to show a choice or a form.
+
+**Root causes.**
+
+1. **The ticket rules taught the model to ask first.** One call without forcing showed the model's
+   reasoning: "We need to collect details: name, email, category, description. The user hasn't
+   provided any details... We can ask one question at a time. Probably ask for name first. Then after
+   they respond, we call prepare_support_ticket each turn." The rules said "Ask for one missing
+   detail at a time" and "call it in every turn they give one". With no detail given, the model chose
+   not to call the tool. Even when a tool call was required, it wrote that question as plain text, and
+   Groq refused the call (400 `tool_use_failed`, twice). The fallback without forcing then asked for
+   the name.
+2. **A form request was not a ticket turn.** Message 2 has no word like "ticket", so the model wasn't
+   made to call a tool and answered in its own words.
+3. **The server let the model skip the choice.** `prepare_support_ticket` took any detail as "the
+   student chose to answer here". After cause 1 was fixed, the model called the tool for message 1
+   but passed `method: "conversation"` on its own, and the server started the questions.
+
+**What changed** (TicketService, the ticket API and the page are unchanged):
+
+| Where | Change |
+|---|---|
+| `prompts/ticket_rules.md` | The first rule now says the student may use a form on the page or answer here, so the model never picks the first question: as soon as they want a ticket or a form, it calls `prepare_support_ticket`, even with no details, and follows its next step. Pass only details they gave (a problem they explained, not the request itself); `method: "form"` when they ask for a form, `"conversation"` only once they chose to answer here |
+| `services/agent.py` | A message that asks for a form (`mentions_form`, the same words the choice answer is read with) is a ticket turn, so the first model call must use a tool. The prompt note after the choice question says not to ask for a detail yet. The student's answer to the choice is read before the read-back check |
+| `tools/ticket_tools.py` | `_chosen_method`: `"form"` is taken from the model as it is (nothing is created until the student submits the form). `"conversation"` counts only as the answer to the choice question asked in the previous turn. Details given before choosing are kept and fill in the form; they no longer count as a choice. All four details at once go straight to the summary |
+| `services/ticket_fields.py` | `mentions_form()` |
+
+To pay for the longer rule, the prepare tool's description was shortened. The largest request in the
+size test is 16,794 characters (limit 16,800).
+
+**Tests.** 7 new tests in `test_ticket_form.py`:
+- each live conversation, replayed with what the model did:
+  - message 1 offers the choice even when the model passes `"conversation"`, keeping the category and description for the form;
+  - then "I'll tell you by speaking" asks for the name, or "the form" opens it filled in;
+  - message 2 is a forced tool turn and opens the form;
+- the model's reading of an answer like "haan, aap hi pooch lo" is taken;
+- its `"conversation"` in a later turn is not;
+- a request with every detail goes to the summary.
+
+Updated to the new behaviour: 1 test in `test_ticket_form.py`, 8 read-back tests (they now choose
+speaking first), 4 in `test_conversation_flow.py` (including the rules-text test) and 2 in
+`test_voice_ticket_flow.py`.
+
+Results: **687 passed**, 27 skipped; JavaScript 71/71; browser 202/202 (mock model).
+
+**Live checks** (real model, 21 December 2026, paced for the free Groq limits):
+
+| Check | Result |
+|---|---|
+| Replay, message 1 → "I'll tell you by speaking" → "My name is Riya Sharma" | The choice was offered, with the category and description kept. Speaking started the questions ("May I have your full name?"). The name was read back ("I have noted your name as Riya Sharma. Is that correct?") |
+| Replay, message 2 | `prepare_support_ticket` with `method: "form"` on the first, forced call; the form was returned empty, with nothing guessed |
+| The real page in headless Chrome, voice mode, real model; speech recognition and speech output were browser stubs (the utterance injected as text, no audio) | Message 1: Mira asked "Would you prefer to fill out a form on the screen or share the details with me by speaking?", and the card showed **Fill out a form** / **Fill by speaking**. **Fill out a form** opened the form with the description "Application link request", category "other", and no name or email. Message 2: the form opened at once, listening paused, no page errors. Both forced calls were accepted at the first try. 13/13 checks |
+| "Is there an application form for the Infosys internship?" (a form word in a placement question) | Answered with a placement search; no ticket form |
+
+**Not verified:**
+- **Not tried with a real microphone.** Real speech recognition and audio playback were not part of
+  these checks.
+- **Few live runs.** The model's behaviour was checked on a handful of live runs, not many: Groq
+  still refused some forced calls during tracing, before the rules changed. The fallback is
+  unchanged: the call is retried without forcing, and the next turn is forced.
+- **The category is the model's guess.** In message 1 the model filled the category with "other".
+  It is shown in the form for the student to change before submitting.
+- **Placeholder values from the model.** After "I'll tell you by speaking", the model once sent the
+  name "?". It was refused as invalid, and Mira asked for the name, which was the right question.
 
 ## Stage 9 test matrix
 

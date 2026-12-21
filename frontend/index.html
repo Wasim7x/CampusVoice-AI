@@ -218,5 +218,63 @@
       </aside>
     </div>
   </div>
+
+  <!-- The support ticket form (js/ticket-form.js): opened from Mira's "Fill out a form" choice.
+       It posts to the same POST /api/tickets as every ticket; nothing is created before Submit. -->
+  <dialog id="ticket-form-dialog" class="ticket-dialog" aria-labelledby="ticket-form-title" aria-describedby="ticket-form-intro">
+    <form class="ticket-form" novalidate>
+      <h2 id="ticket-form-title" class="ticket-dialog-title">Raise a support ticket</h2>
+      <p id="ticket-form-intro" class="ticket-dialog-intro">All fields are required. You'll see everything again before it is submitted.</p>
+
+      <div data-step="edit" class="ticket-form-step">
+        <div class="ticket-field">
+          <label for="ticket-name">Full name</label>
+          <input id="ticket-name" name="student_name" type="text" autocomplete="name" maxlength="100"
+                 required aria-describedby="ticket-name-error" />
+          <p id="ticket-name-error" class="ticket-field-error" data-error-for="student_name" hidden></p>
+        </div>
+        <div class="ticket-field">
+          <label for="ticket-email">Email address</label>
+          <input id="ticket-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254"
+                 spellcheck="false" autocapitalize="off" required aria-describedby="ticket-email-error" />
+          <p id="ticket-email-error" class="ticket-field-error" data-error-for="email" hidden></p>
+        </div>
+        <div class="ticket-field">
+          <label for="ticket-category">Issue category</label>
+          <select id="ticket-category" name="category" required aria-describedby="ticket-category-error">
+            <option value="">Choose a category</option>
+            <option value="placement_registration">Placement registration</option>
+            <option value="eligibility">Eligibility</option>
+            <option value="documents">Documents</option>
+            <option value="technical">Technical issue</option>
+            <option value="other">Other</option>
+          </select>
+          <p id="ticket-category-error" class="ticket-field-error" data-error-for="category" hidden></p>
+        </div>
+        <div class="ticket-field">
+          <label for="ticket-description">Issue description</label>
+          <textarea id="ticket-description" name="description" rows="4" maxlength="1000" required
+                    aria-describedby="ticket-description-hint ticket-description-error"></textarea>
+          <p id="ticket-description-hint" class="ticket-field-hint">What happened, in a sentence or two (at least 10 characters). <span data-counter>0 / 1000</span></p>
+          <p id="ticket-description-error" class="ticket-field-error" data-error-for="description" hidden></p>
+        </div>
+      </div>
+
+      <div data-step="review" class="ticket-form-step" hidden>
+        <p class="ticket-review-lead">Please check your details before submitting:</p>
+        <dl class="ticket-summary" data-summary></dl>
+        <p class="ticket-review-note">This is a demo ticket system: the ticket is saved in this app only and is not sent to a college office.</p>
+      </div>
+
+      <p class="ticket-form-status" data-form-status role="alert" hidden></p>
+
+      <div class="ticket-dialog-actions">
+        <button type="button" class="btn btn-ghost" data-action="cancel">Cancel</button>
+        <button type="button" class="btn btn-ghost" data-action="edit" hidden>Edit</button>
+        <button type="submit" class="btn btn-primary" data-action="review">Review</button>
+        <button type="submit" class="btn btn-primary" data-action="submit" hidden>Submit Ticket</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

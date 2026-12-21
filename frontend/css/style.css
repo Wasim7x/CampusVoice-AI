@@ -244,6 +244,7 @@ button, textarea { font: inherit; color: inherit; }
 }
 .action-card--ticket { border-left-color: var(--color-success); }
 .action-card--status { border-left-color: #0e7490; }
+.action-card--choice .action-card-actions { margin-top: 0.25rem; }
 .action-card--inactive { opacity: 0.65; }
 .action-card h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
 .action-card dl {
@@ -777,6 +778,70 @@ button.orb[aria-disabled="true"] { cursor: progress; }
 
 /* Mira's "thinking" indicator in text chat looks like the start of her next message. */
 .activity { border-bottom-left-radius: 4px; }
+
+/* ---------- Ticket form (a modal dialog: the page behind it can't be used until it closes) ---------- */
+
+.ticket-dialog {
+  width: min(100% - 2rem, 520px);
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+  overflow-y: auto;
+}
+.ticket-dialog::backdrop { background: rgba(29, 32, 51, 0.45); }
+.ticket-form { display: flex; flex-direction: column; gap: 0.9rem; padding: 1.25rem 1.35rem; }
+.ticket-dialog-title { margin: 0; font-size: 1.15rem; }
+.ticket-dialog-intro { margin: -0.5rem 0 0; font-size: 0.88rem; color: var(--color-muted); }
+.ticket-form-step { display: flex; flex-direction: column; gap: 0.85rem; }
+.ticket-field { display: flex; flex-direction: column; gap: 0.3rem; }
+.ticket-field label { font-size: 0.9rem; font-weight: 600; }
+.ticket-field input, .ticket-field select, .ticket-field textarea {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg);
+  font: inherit;
+  color: inherit;
+}
+.ticket-field textarea { resize: vertical; min-height: 6rem; }
+.ticket-field input:focus-visible, .ticket-field select:focus-visible, .ticket-field textarea:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+  background: #fff;
+}
+.ticket-field [aria-invalid="true"] { border-color: var(--color-danger); background: var(--color-danger-soft); }
+.ticket-field-hint { margin: 0; font-size: 0.8rem; color: var(--color-muted); }
+.ticket-field-hint [data-counter] { float: right; font-variant-numeric: tabular-nums; }
+.ticket-field-error { margin: 0; font-size: 0.83rem; color: var(--color-danger); }
+.ticket-review-lead { margin: 0; font-size: 0.92rem; }
+.ticket-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem 0.9rem;
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.ticket-summary dt { color: var(--color-muted); }
+.ticket-summary dd { margin: 0; white-space: pre-wrap; }
+.ticket-review-note { margin: 0; font-size: 0.82rem; color: var(--color-muted); }
+.ticket-form-status { margin: 0; padding: 0.55rem 0.75rem; border-radius: 10px; font-size: 0.88rem; }
+.ticket-form-status[data-kind="error"] { background: var(--color-danger-soft); color: var(--color-danger); }
+.ticket-form-status[data-kind="info"] { background: var(--color-primary-soft); color: var(--color-primary); }
+.ticket-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.ticket-dialog-actions [data-action="cancel"] { margin-right: auto; }
+@media (max-width: 420px) {
+  .ticket-form { padding: 1rem; }
+  .ticket-dialog-actions .btn { flex: 1 1 auto; justify-content: center; }
+}
 
 /* Visible state changes stay; movement goes, for people who ask for less motion. */
 @media (prefers-reduced-motion: reduce) {

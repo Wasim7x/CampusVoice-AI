@@ -193,7 +193,11 @@ def test_requests_stay_small_through_a_realistic_conversation(app):
     # rules (count first, specific follow-ups, no "record/tool" talk, no promised email) added ~230
     # after trimming the ticket tool descriptions: largest 16,713 (2026-12-21). Groq counted 2,565
     # prompt tokens for a first call of ~12,600 characters (~4.9 characters per token), so that is
-    # ~45 tokens per call.
+    # ~45 tokens per call. The ticket form choice (prepare_support_ticket's `method` argument, with its
+    # description shortened to pay for it) added 29: largest 16,742 (2026-12-21, pass 6 Stage 2).
+    # The ticket rules now say to call prepare_support_ticket first, even with no details, and how to
+    # pass a form request (the live form bug, 2026-12-21); the tool description was shortened again:
+    # largest 16,794. The next rule needs room made for it first.
     assert max(sizes) < 16800, sizes
     # Later turns are not much bigger than early ones: old records are not resent.
     assert sizes[-1] - sizes[0] < 4500, sizes

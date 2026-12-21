@@ -7,8 +7,9 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 617 automated pytest tests. Four of them run 60 JavaScript unit tests of the voice loop.
-> - 165 headless browser checks, with simulated speech.
+> - 687 automated pytest tests. Five of them run 71 JavaScript unit tests (the voice loop and the
+>   ticket form's checks).
+> - 202 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
 >   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
@@ -93,7 +94,9 @@ honest about what it does and does not know.
 | Tool calling | 7 registered tools. Arguments are validated with Pydantic, unknown tools are refused, and the loop is limited to 4 rounds |
 | Ticket creation | Stored in SQLite through the SQLAlchemy ORM. IDs look like `CC-7K4M2Q`. Repeats within 10 minutes are caught as duplicates |
 | User confirmation | Enforced in code: a complete summary, shown in an earlier turn, and a clear yes (word lists for English, Hindi and Hinglish) |
-| Conversational tickets | Mira asks for one detail at a time, and the server keeps each one as it is given. The student can change the topic, pause ("not now") or cancel ("forget the ticket"), and come back without repeating anything. Spoken emails ("priya dot sharma at gmail dot com") and everyday words for the category ("placement", "login problem") are understood |
+| Two ways to raise a ticket | Asked for a ticket, Mira offers **Fill out a form** or **Fill by speaking** (**Answer here in chat** in text chat); anything already said is kept and fills in the form. Asked for a form ("Can you give me a form..."), she opens it at once. Only choosing to speak starts the questions. Both end in the same ticket service, rules and IDs |
+| Ticket form | A form with name, email, category and description, checked as you go; then a review step with **Edit**, **Submit Ticket** and **Cancel**. It posts to the same `POST /api/tickets`. In voice mode the microphone pauses while the form is open, and Mira says the new ticket ID afterwards |
+| Conversational tickets | Mira asks for one detail at a time, and the server keeps each one as it is given. A name or email **heard by speech recognition is read back** ("I heard Muhammad Wasim, is that right?"); the yes or no is checked in code. The student can change the topic, pause ("not now") or cancel ("forget the ticket"), and come back without repeating anything. Spoken emails ("priya dot sharma at gmail dot com") and everyday words for the category ("placement", "login problem") are understood |
 | Ticket lookup | Through the agent, or directly with the **Check a ticket** form (no AI involved). The name is never shown and the email is masked |
 | Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server, with a voice chosen for the reply's language (Mira prefers a female voice in each). A missing Hindi voice gives a notice, not a crash |
 | Text fallback | Text is always shown first. Typing always works. Without speech support, the voice controls explain why they are off |
@@ -387,9 +390,20 @@ not sent to any college office. To reset them, stop the server and delete that f
 
 **1. Through the assistant** (needs a real LLM; mock mode does not call tools):
 
-1. Say or type: "I have an issue with my placement registration. Can you raise a ticket?"
+1. Say or type: "Can you raise a ticket?" Mira asks how you'd like to do it, and a card shows
+   **Fill out a form** and **Fill by speaking** (**Answer here in chat** in text chat).
+   - **Form:** fill it in (try an empty form, a bad email or a short description to see the
+     messages), press **Review**, then **Edit** or **Submit Ticket**. A **Ticket created** card shows
+     the ID, status, category and what you submitted. **Cancel** (or Esc) submits nothing. In voice
+     mode, listening pauses while the form is open; afterwards Mira says the ticket ID.
+   - **Speaking / chat:** continue with step 2. Saying "the form" by voice opens the form too, with
+     anything you already gave filled in.
+   - Ask for a form directly ("Can you give me a form to fill in?"): the form opens without the
+     question. A request that already says what it is about ("Can you raise a ticket for the
+     application link?") still gets the question, and the form opens with that description.
 2. Mira asks for one detail at a time: your name, your email, what the issue is about, and what
-   went wrong. Use demo details such as `Test Student` / `test.student@example.com`. By voice, try
+   went wrong. Use demo details such as `Test Student` / `test.student@example.com`. By voice, she
+   reads the name and the email back and asks if they're right: say "yes", or "no, it's …". Try
    the name in two parts, or say the email aloud ("test dot student at example dot com").
 3. The assistant reads back a summary and asks **"Would you like me to create this support
    ticket?"** A Yes / No card appears.
@@ -437,11 +451,12 @@ schemas are at `/docs`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | Server, database, LLM and STT status (never key values) |
-| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket, expects}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default`. `expects` is what Mira just asked for while a ticket is being filled in (`student_name`, `email`, `category`, `description` or `confirmation`), or `null`; the voice loop waits longer for a name, email or description |
+| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket, expects}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default`. `expects` is what Mira just asked for while a ticket is being filled in (`student_name`, `email`, `category`, `description`, `confirmation`, or `method` for "form or speaking?"; a read-back of a heard name or email is that field), or `null`; the voice loop waits longer for a name, email or description. `ticket_choice` (offer the form or answering here) and `ticket_form` (open the form) carry the details saved so far, to fill in the form |
 | POST | `/api/chat/stream` | The same turn as newline-delimited JSON. A `{"type": "tool", "tool": ...}` line is sent as each tool starts, then `{"type": "result", "data": ...}` (the same body as `/api/chat`) or `{"type": "error", ...}`. The page uses this one |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation and any ticket draft (used by "Clear chat") |
+| DELETE | `/api/chat/sessions/{session_id}/ticket-draft` | Forget only the ticket details collected in a conversation (the ticket form's **Cancel**); `409` while Mira is answering |
 | POST | `/api/stt?language=auto\|en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. `auto` (the default) lets Whisper detect the language. Only when `STT_PROVIDER=groq_whisper` |
-| POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat |
+| POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat. The ticket form adds `?session_id=…`: the ticket is stored with channel `form`, and that conversation's ticket draft is finished (Mira knows the new ID) |
 | GET | `/api/tickets/{ticket_id}` | Ticket status: no name, masked email. The ID's case and dash are optional |
 | GET | `/api/placements` | Read-only placement search with the same filters the agent uses |
 | GET | `/api/placements/company/{company}` | All records for one company (or close-name suggestions) |
@@ -462,7 +477,7 @@ and every request is validated first (`backend/app/tools/registry.py`):
 | `search_placement_records` | Filtered placement search (read-only) |
 | `get_company_details` | All records for one company (read-only) |
 | `search_faqs` | General-guidance FAQ search (read-only) |
-| `prepare_support_ticket` | Saves the ticket details given so far (any of name, email, category, description), checking each one, and says what is still missing. When all four are there, it returns the summary to confirm. Creates nothing |
+| `prepare_support_ticket` | Saves the ticket details given so far (any of name, email, category, description), checking each one, and returns the next step: offer the form or answering here (when nothing is given yet), open the form (`method: "form"`), read back a heard name or email, ask for what is still missing, or, when all four are there, the summary to confirm. Creates nothing |
 | `create_support_ticket` | Creates the drafted ticket. Takes no arguments, and only works after a clear yes in a later turn |
 | `cancel_support_ticket` | Discards the saved details |
 | `get_ticket_status` | Looks up a ticket by ID (no name, masked email) |
@@ -475,7 +490,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 617 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 687 tests, about 16 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```

@@ -15,12 +15,13 @@
 // a student or the AI cannot inject HTML or scripts into the page. Cards and sources are built from
 // the server's structured data (pending_ticket, tool events), never from the AI's wording.
 
-import { clearSession, getHealth, getTicketStatus, sendChat } from "./api.js";
-import { collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } from "./cards.js";
+import { clearSession, createTicket, discardTicketDraft, getHealth, getTicketStatus, sendChat } from "./api.js";
+import { choiceCard, collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } from "./cards.js";
 import { VoiceConversation } from "./conversation.js";
 import { renderRichText } from "./format.js";
 import { monitorAllowed, openMicMonitor, requestMicAccess } from "./mic-monitor.js";
 import { VOICE_LANGUAGES, chooseEngine, conversationTiming, listen, resolveRecognitionLanguage } from "./stt.js";
+import { TicketFormDialog } from "./ticket-form.js";
 import { SPEEDS, isSpeaking, speak, stopSpeaking, ttsSupported } from "./tts.js";
 
 const STORAGE_KEYS = {
@@ -111,6 +112,42 @@ const CONFIRM_REPLIES = {
   hi: { yes: "हाँ, टिकट बना दो", no: "नहीं, टिकट मत बनाओ" },
   hinglish: { yes: "Haan, ticket bana do", no: "Nahi, ticket mat banao" },
 };
+// The two ways to raise a ticket (the server's ticket_choice). "Fill by speaking" sends `voiceReply`
+// as the student's answer; in text chat the same choice is "answer here", sent as `textReply`.
+// The server recognises these answers in code (services/ticket_fields.py, match_method).
+const TICKET_CHOICE = {
+  en: {
+    title: "How would you like to raise the ticket?", form: "Fill out a form", voice: "Fill by speaking",
+    text: "Answer here in chat", voiceReply: "I'll answer by speaking.", textReply: "I'll answer here in chat.",
+  },
+  hi: {
+    title: "आप टिकट कैसे बनाना चाहेंगे?", form: "फ़ॉर्म भरें", voice: "बोलकर बताएँ",
+    text: "चैट में बताएँ", voiceReply: "बोलकर बताना है।", textReply: "चैट में बताना है।",
+  },
+  hinglish: {
+    title: "Ticket kaise banana chahenge?", form: "Form bharein", voice: "Bolkar batayein",
+    text: "Chat mein batayein", voiceReply: "Bolkar batana hai.", textReply: "Chat mein batana hai.",
+  },
+};
+// What Mira says in voice mode when the ticket form closes (built from the server's reply, never guessed).
+const FORM_SPEECH = {
+  created: {
+    en: (id) => `Your ticket has been created. The ticket ID is ${id}.`,
+    hi: (id) => `आपका टिकट बन गया है। टिकट आईडी है ${id}।`,
+    hinglish: (id) => `Aapka ticket ban gaya hai. Ticket ID hai ${id}.`,
+  },
+  duplicate: {
+    en: (id) => `A ticket for this issue was already created a few minutes ago. Its ID is ${id}.`,
+    hi: (id) => `इस समस्या का टिकट कुछ मिनट पहले ही बन चुका है। उसका आईडी है ${id}।`,
+    hinglish: (id) => `Is issue ka ticket kuch minute pehle hi ban chuka hai. Uska ID hai ${id}.`,
+  },
+  cancelled: {
+    en: "Okay, I've closed the form. Nothing was submitted.",
+    hi: "ठीक है, मैंने फ़ॉर्म बंद कर दिया। कुछ भी सबमिट नहीं हुआ।",
+    hinglish: "Theek hai, maine form band kar diya. Kuch bhi submit nahi hua.",
+  },
+};
+const FORM_HOLD_NOTICE = { kind: "info", text: "Listening is paused while the ticket form is open." };
 // What Mira is doing while a tool runs (reported live by the server, not guessed).
 const TOOL_STATUS = {
   search_placement_records: "Searching placement records…",
@@ -155,7 +192,7 @@ const ORB_LABELS = {
 const state = {
   sessionId: null,
   // [{ role: "user" | "assistant" | "system", text, ts, via?, speech?, lang?, sources? }]
-  // or [{ role: "card", kind: "confirm" | "ticket" | "status", data, ts, lookup? }]
+  // or [{ role: "card", kind: "confirm" | "choice" | "ticket" | "status", data, ts, lookup? }]
   history: [],
   view: null, // "welcome" | "voice" | "text"
   busy: false,
@@ -273,6 +310,14 @@ function renderCard({ kind, data }) {
   let card;
   if (kind === "confirm") {
     card = confirmCard(data, CONFIRM_REPLIES[data.language] || CONFIRM_REPLIES.en, answerFromCard);
+  } else if (kind === "choice") {
+    const words = TICKET_CHOICE[data.language] || TICKET_CHOICE.en;
+    const voice = state.view === "voice";
+    card = choiceCard(
+      { title: words.title, form: words.form, answer: voice ? words.voice : words.text },
+      () => openTicketForm(data.prefill, { clicked: true }),
+      () => answerFromCard(voice ? words.voiceReply : words.textReply),
+    );
   } else if (kind === "status") {
     card = statusCard(data);
   } else {
@@ -287,14 +332,14 @@ function scrollLog() {
   els.log.scrollTop = els.log.scrollHeight;
 }
 
-// Only the newest confirmation card can be answered, and only while nothing is being sent.
-// Status cards from the "Check a ticket" form are not part of the conversation with the agent
-// (they don't change the draft waiting for a yes/no), so they are skipped here.
+// Only the newest confirmation (or form-or-speaking choice) card can be answered, and only while
+// nothing is being sent. Status cards from the "Check a ticket" form are not part of the
+// conversation with the agent (they don't change the draft waiting for a yes/no), so they are skipped.
 function updateConfirmButtons() {
-  const cards = els.log.querySelectorAll(".action-card--confirm");
+  const cards = els.log.querySelectorAll(".action-card--confirm, .action-card--choice");
   const conversation = state.history.filter((item) => !item.lookup);
   const last = conversation[conversation.length - 1];
-  const answerable = !state.busy && !dictationActive() && last?.role === "card" && last.kind === "confirm";
+  const answerable = !state.busy && !dictationActive() && last?.role === "card" && ["confirm", "choice"].includes(last.kind);
   cards.forEach((card, index) => {
     const active = answerable && index === cards.length - 1;
     card.querySelectorAll("button").forEach((b) => { b.disabled = !active; });
@@ -342,7 +387,56 @@ function showResult(data) {
     }
   }
   if (data.pending_ticket) addCard("confirm", { ...data.pending_ticket, language: data.language });
+  if (data.ticket_choice) addCard("choice", { prefill: data.ticket_choice, language: data.language });
+  if (data.ticket_form) openTicketForm(data.ticket_form); // the student chose the form
   return { item, message };
+}
+
+// ---------- the ticket form ----------
+
+const ticketForm = new TicketFormDialog($("ticket-form-dialog"), {
+  submit: (values) => createTicket(state.sessionId, values),
+});
+
+/**
+ * Open the ticket form, filled in with what the conversation already collected. In voice mode the
+ * microphone stops listening until the form closes (a modal form has the student's attention).
+ * `clicked`: opened with the "Fill out a form" button, so Mira stops talking.
+ */
+function openTicketForm(prefill = {}, { clicked = false } = {}) {
+  if (ticketForm.isOpen) return;
+  if (conversation.active) {
+    conversation.hold(FORM_HOLD_NOTICE);
+    if (clicked) conversation.interrupt();
+  } else if (clicked) {
+    stopSpeaking();
+  }
+  ticketForm.open({ prefill, onDone: ticketFormClosed });
+}
+
+function ticketFormClosed({ status, ticket }) {
+  const language = conversationLanguage() || "en";
+  let say = null;
+  if (status === "created") {
+    const { ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at } = ticket;
+    addCard("ticket", {
+      ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at, via: "form",
+    });
+    const words = FORM_SPEECH[duplicate ? "duplicate" : "created"];
+    say = { text: (words[language] || words.en)(spellTicketId(ticket_id)), language };
+  } else {
+    addMessage("system", "Ticket form closed. Nothing was submitted.");
+    say = { text: FORM_SPEECH.cancelled[language] || FORM_SPEECH.cancelled.en, language };
+    // The server forgets the details collected for it, so Mira doesn't carry on asking for them.
+    discardTicketDraft(state.sessionId).catch(() => {});
+  }
+  if (conversation.active) conversation.release({ say });
+  else if (state.view === "text") els.input.focus();
+}
+
+/** "CC-7K4M2Q" -> "C C 7 K 4 M 2 Q", the way the server's spoken copy reads ticket IDs. */
+function spellTicketId(ticketId) {
+  return String(ticketId).replace(/[^A-Z0-9]/gi, "").toUpperCase().split("").join(" ");
 }
 
 // ---------- one conversation turn (text and voice) ----------

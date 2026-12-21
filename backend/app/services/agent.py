@@ -43,11 +43,12 @@ from datetime import date
 from string import Template
 from typing import Any
 
+from app.services.confirmation import classify_readback
 from app.services.language import Language, LanguageDecision, LanguageReason, analyze_language
 from app.services.llm.base import ChatMessage, LLMBadResponseError, LLMProvider, wait_listener
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
-from app.services.ticket_fields import FIELD_LABELS
+from app.services.ticket_fields import FIELD_LABELS, match_method, mentions_form
 from app.tools.registry import ToolContext, ToolRegistry
 from app.tools.ticket_tools import CONFIRM_QUESTION, ticket_summary
 
@@ -106,6 +107,16 @@ _ASKS = re.compile(r"\?|^(?:please\s+|kindly\s+)?(?:could you|can you|would you|
                    r"give me|send|spell|let me know)\b", re.IGNORECASE)
 # Words that ask for a support ticket (or a complaint) in English, Hinglish or Hindi.
 _TICKET_WORDS = re.compile(r"\b(?:tickets?|complaints?|complain)\b|टिकट|शिकायत", re.IGNORECASE)
+
+
+def _about_a_ticket(text: str) -> bool:
+    """The message is about a ticket: it names one, or mentions a form. "Can you give me a form for
+    filling Names...?" was answered with questions live, because nothing made that turn go through
+    the server. Requiring a tool still lets the model pick any tool: asked "Is there an application
+    form for the Infosys internship?", it searched placements (live, 2026-12-21)."""
+    return bool(_TICKET_WORDS.search(text)) or mentions_form(text)
+
+
 # Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
@@ -140,6 +151,9 @@ class _TurnState:
     decision: LanguageDecision
     new_messages: list[ChatMessage]
     events: list[ToolEventRecord] = field(default_factory=list)
+    # What the code read from the student's answer to Mira's last ticket question (a read-back or
+    # the form-or-speaking choice), told to the model in this turn's ticket note.
+    ticket_answer: str | None = None
     # Smaller versions of this turn's tool results for the saved history, by message position.
     history_content: dict[int, str] = field(default_factory=dict)
 
@@ -170,7 +184,12 @@ class AgentResult:
     # What the reply asks the student for, from the server's ticket state (not the model's words):
     # a ticket detail ("student_name", "email", "category", "description") or "confirmation". The
     # page listens longer for a name, an email or a description (they are said slowly, in parts).
+    # "method" when it asks whether to use the ticket form or answer here.
     expects: str | None = None
+    # Set when the reply offers the two ways to give ticket details (the page shows both as buttons),
+    # or when the student chose the form (the page opens it). The details saved so far fill it in.
+    ticket_choice: dict[str, str] | None = None
+    ticket_form: dict[str, str] | None = None
 
 
 class Agent:
@@ -208,6 +227,7 @@ class Agent:
         state = _TurnState(
             decision=analyze_language(user_text, previous=session.language),
             new_messages=[ChatMessage(role="user", content=user_text)],
+            ticket_answer=answer_ticket_question(session, turn, user_text),
         )
         listening = wait_listener.set(on_wait)
         try:
@@ -268,12 +288,12 @@ class Agent:
                 language_reason=state.decision.reason,
                 previous_language=session.language,
                 speech_uncertain=speech_uncertain,
-                ticket_note=ticket_note(session, turn),
+                ticket_note=ticket_note(session, turn, state.ticket_answer),
             ),
         )
         new_messages = state.new_messages
         tools = self.registry.schemas() or None
-        context = ToolContext(session=session, user_message=user_text, turn=turn)
+        context = ToolContext(session=session, user_message=user_text, turn=turn, input_mode=input_mode)
         events = state.events
         reply = ""
         must_use_tool = _ticket_turn(session, turn, user_text)
@@ -325,12 +345,13 @@ class Agent:
         if not reply:
             logger.warning("LLM returned no usable text; sending fallback reply")
             reply = FALLBACK_REPLY
-        if _has_unverified_ticket_id(reply, [*session.history, *new_messages]):
+        form_ids = [t.ticket_id for t in session.form_tickets]
+        if _has_unverified_ticket_id(reply, [*session.history, *new_messages], form_ids):
             logger.warning("Reply mentioned a ticket ID that no tool returned; replaced it")
             reply = UNVERIFIED_TICKET_REPLY[language]
 
         new_messages.append(ChatMessage(role="assistant", content=reply))
-        if forced_call_failed and not events and _TICKET_WORDS.search(user_text):
+        if forced_call_failed and not events and _about_a_ticket(user_text):
             session.ticket_turn_without_tool = turn  # so the next answer (a name, say) is still saved
         session.commit_turn(state.messages_for_history())
         session.language = language  # the fallback for the next message if it shows no language
@@ -342,8 +363,12 @@ class Agent:
         pending_summary = None
         if pending is not None and pending.prepared_turn == turn:
             pending_summary = {**ticket_summary(pending.data), "question": CONFIRM_QUESTION}
+        offered = _ticket_step(events)
+        prefill = session.ticket_draft.saved() if session.ticket_draft is not None else {}
         return AgentResult(reply=reply, language=language, events=events, pending_ticket=pending_summary,
-                           language_reason=state.decision.reason, expects=_expected_answer(session, turn, events))
+                           language_reason=state.decision.reason, expects=_expected_answer(session, turn, events),
+                           ticket_choice=prefill if offered == "choose_method" else None,
+                           ticket_form=prefill if offered == "form_open" else None)
 
 
 def _ticket_turn(session: ConversationSession, turn: int, user_text: str) -> bool:
@@ -357,7 +382,7 @@ def _ticket_turn(session: ConversationSession, turn: int, user_text: str) -> boo
     Requiring a tool lets the model still choose which one (save a detail, look up a ticket,
     cancel, or search placements if the student changed the subject); it just can't skip saving.
     """
-    if _TICKET_WORDS.search(user_text) or session.ticket_turn_without_tool == turn - 1:
+    if _about_a_ticket(user_text) or session.ticket_turn_without_tool == turn - 1:
         return True
     pending, draft = session.pending_ticket, session.ticket_draft
     if pending is not None and pending.prepared_turn == turn - 1:
@@ -366,28 +391,97 @@ def _ticket_turn(session: ConversationSession, turn: int, user_text: str) -> boo
 
 
 def _expected_answer(session: ConversationSession, turn: int, events: list[ToolEventRecord]) -> str | None:
-    """What this turn's reply asks for, read from the server's ticket state after a ticket tool ran."""
+    """What this turn's reply asks for, read from the server's ticket state after a ticket tool ran.
+    While a heard name or email is read back, it is that detail: the answer may be a corrected one."""
     if not any(e.tool in ("prepare_support_ticket", "create_support_ticket") for e in events):
         return None
     pending, draft = session.pending_ticket, session.ticket_draft
     if pending is not None and pending.prepared_turn == turn:
         return "confirmation"
-    if draft is not None and draft.missing():
+    if draft is None or draft.method == "form":
+        return None
+    if draft.method is None and draft.missing():
+        return "method"
+    if draft.to_check:
+        return draft.to_check[0]
+    if draft.missing():
         return draft.missing()[0]
     return None
 
 
-def ticket_note(session: ConversationSession, turn: int) -> str | None:
+def _ticket_step(events: list[ToolEventRecord]) -> str | None:
+    """The status of this turn's last successful prepare_support_ticket call ("choose_method", ...)."""
+    for event in reversed(events):
+        if event.tool == "prepare_support_ticket" and event.ok and event.data:
+            return event.data.get("status")
+    return None
+
+
+def answer_ticket_question(session: ConversationSession, turn: int, user_text: str) -> str | None:
+    """Read the student's answer to Mira's last ticket question in code, before the model runs.
+
+    Two questions have answers that code can check reliably, so they don't depend on the model:
+      - a read-back ("I heard Muhammad Wasim, is that right?"): a clear yes marks the details as
+        checked; a clear no clears them, so they are asked again (a correction in the same message,
+        "no, it's Wasim Khan", is then saved by the model and read back in turn);
+      - the choice between the ticket form and answering here.
+    Anything else ("unclear") is left to the model. Returns a note for this turn's prompt, or None.
+    Called after the turn's snapshot, so a failed turn restores the draft as it was.
+    """
+    draft = session.ticket_draft
+    if draft is None or draft.updated_turn != turn - 1:
+        return None
+    if draft.method is None and draft.missing():  # Mira asked: the form, or answering here?
+        method = match_method(user_text)
+        if method is None:
+            return None
+        session.ticket_draft = replace(draft, method=method)
+        return ("The student chose the ticket form." if method == "form"
+                else "The student chose to give the details here, one at a time.")
+    if draft.method == "conversation" and draft.to_check:
+        labels = " and ".join(FIELD_LABELS[name] for name in draft.to_check)
+        answer = classify_readback(user_text)
+        if answer == "yes":
+            session.ticket_draft = replace(draft, to_check=())
+            return f"The student confirmed the {labels} you read back."
+        if answer == "no":
+            session.ticket_draft = replace(draft, to_check=(), **{name: None for name in draft.to_check})
+            return (f"The student said the {labels} you read back is wrong, so it was cleared: save the right "
+                    "one if they gave it, otherwise ask for it again.")
+    return None
+
+
+def ticket_note(session: ConversationSession, turn: int, answer: str | None = None) -> str | None:
     """Where an unfinished ticket stands, for this turn's system prompt (None without one).
 
     The details live on the server, not only in the chat history (which is trimmed), so the model
     never asks again for something the student already gave. The wording separates "the student is
     answering ticket questions" from "the student moved on": in the second case the ticket waits,
-    and the model is told not to bring it up again unless the student does.
+    and the model is told not to bring it up again unless the student does. `answer` is what the
+    code read from the student's reply to the last ticket question (answer_ticket_question).
+    Tickets created with the form are listed too: they were made outside the chat.
     """
+    form = _form_ticket_note(session)
+    draft_note = _draft_note(session, turn, answer)
+    return " ".join(part for part in (form, draft_note) if part) or None
+
+
+def _form_ticket_note(session: ConversationSession) -> str | None:
+    if not session.form_tickets:
+        return None
+    made = ", ".join(f"{t.ticket_id} ({t.category})" for t in session.form_tickets)
+    return f"Created by the student with the ticket form (real tickets, already confirmed to them): {made}."
+
+
+def _draft_note(session: ConversationSession, turn: int, answer: str | None) -> str | None:
     pending, draft = session.pending_ticket, session.ticket_draft
     if draft is None:
         return None
+    if draft.method == "form":
+        if answer:  # chosen in this very message: prepare_support_ticket opens the form
+            return f"{answer} Call prepare_support_ticket to open it."
+        return ("The ticket form is open on the student's screen. If they ask about it, tell them to fill it "
+                "in and press Submit Ticket; don't collect the details yourself.")
     saved = draft.saved()
     have = ", ".join(
         f"{FIELD_LABELS[name]} {json.dumps(value, ensure_ascii=False)}" if name != "description" else "description"
@@ -399,11 +493,15 @@ def ticket_note(session: ConversationSession, turn: int) -> str | None:
         return (f"Ticket: you just showed the summary and asked to confirm. {details} Only a clear yes creates "
                 "it; a correction updates it; another topic leaves it for later.")
     if draft.updated_turn == turn - 1:
+        if draft.method is None and draft.missing():
+            return (f"Ticket: you asked whether they'd like the form or to answer here. {details} Save their "
+                    "choice (or any detail they give) with prepare_support_ticket; don't ask for a detail yet.")
         name = saved.get("student_name", "")
         name_part = (f" The name is one word so far: if the student now gives another part of it, save the "
                      f"whole name (\"{name}\" plus that part).") if name and " " not in name else ""
-        return (f"Ticket in progress. {details}{name_part} If the student is answering, save it with "
-                "prepare_support_ticket, then ask for the next missing detail only. If they ask something "
+        answered = f" {answer}" if answer else ""
+        return (f"Ticket in progress.{answered} {details}{name_part} If the student is answering, save it with "
+                "prepare_support_ticket, then follow its next step. If they ask something "
                 "else, pause or stop, follow them: the details stay saved for later.")
     return (f"A ticket is on hold. {details} Don't mention it unless the student brings it up; then carry on "
             "from these details without asking for them again.")
@@ -458,11 +556,12 @@ def _first_reply(text: str) -> str:
     return " ".join(kept)
 
 
-def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:
+def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage], form_ids: list[str] | None = None) -> bool:
     """True if the reply names a ticket ID that is not in any tool result or student message.
 
-    IDs can legitimately come from create_support_ticket / get_ticket_status results or from the
-    student typing their own ID. Anything else was produced by the model, so it must not be shown.
+    IDs can legitimately come from create_support_ticket / get_ticket_status results, from the
+    student typing their own ID, or from a ticket the student created with the form (`form_ids`,
+    returned by the database). Anything else was produced by the model, so it must not be shown.
     """
     mentioned = {_canonical_id(m) for m in _TICKET_ID_LIKE.findall(reply)}
     if not mentioned:
@@ -472,5 +571,5 @@ def _has_unverified_ticket_id(reply: str, messages: list[ChatMessage]) -> bool:
         for msg in messages
         if msg.role in ("user", "tool") and msg.content
         for m in _TICKET_ID_LIKE.findall(_plain_id_hyphens(msg.content))
-    }
+    } | {_canonical_id(i) for i in form_ids or []}
     return not mentioned <= known

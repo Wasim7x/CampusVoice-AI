@@ -373,7 +373,7 @@ verified with simulated recognizer timing, not a real microphone.
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 617 automated (`pytest`, scripted fake LLM; includes 60 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 + 1 live scenarios plus the conversation-flow runs of 21 December, 13 first-version browser runs, 165 Mira browser checks, 5 synthetic clips through Whisper |
+| Tests | 687 automated (`pytest`, scripted fake LLM; includes 71 JavaScript unit tests of the voice loop and the ticket form's checks), 20 + 3 + 1 + 2 + 1 live scenarios plus the conversation-flow runs of 21 December, 13 first-version browser runs, 202 Mira browser checks, 5 synthetic clips through Whisper |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |

@@ -101,6 +101,8 @@ export class VoiceConversation {
     this.sendFailures = 0;
     this.voiceInterrupted = false; // the student's voice stopped Mira: their first words may be missing
     this.expects = null; // what Mira's last reply asked for (server's `expects`), for the next listen
+    this.held = null; // { notice } while something else on the page has the student's attention (the ticket form)
+    this.pendingSpeech = null; // { text, language }: said once the hold ends (e.g. the new ticket's ID)
   }
 
   snapshot() {
@@ -123,6 +125,8 @@ export class VoiceConversation {
     if (this.active) return;
     const run = ++this.run;
     this.expects = null;
+    this.held = null;
+    this.pendingSpeech = null;
     this.set({ phase: "starting", caption: "", captionRole: null, detail: "", notice: null });
     this.loop(run, greeting).catch((err) => {
       if (run !== this.run) return;
@@ -134,6 +138,8 @@ export class VoiceConversation {
   end() {
     this.run += 1;
     this.pendingText = null;
+    this.held = null;
+    this.pendingSpeech = null;
     this.cancelListening();
     this.closeMonitor();
     this.deps.stopSpeaking();
@@ -183,6 +189,27 @@ export class VoiceConversation {
     if (this.state.phase === "listening" || this.state.phase === "hearing") this.cancelListening();
   }
 
+  /**
+   * Stop listening while the student uses something else on the page (the ticket form): the
+   * microphone must not pick up what they say to someone nearby, or the keyboard, as an answer.
+   * Mira may finish her sentence. Nothing is heard or sent until release().
+   */
+  hold(notice = null) {
+    if (!this.active) return;
+    this.held = { notice };
+    if (this.state.phase === "listening" || this.state.phase === "hearing") this.cancelListening();
+    else if (this.state.phase === "paused") this.set({ notice });
+  }
+
+  /** End a hold. `say` ({ text, language }) is spoken first, e.g. "Your ticket has been created…". */
+  release({ say = null, notice = null } = {}) {
+    if (!this.held) return;
+    this.held = null;
+    this.pendingSpeech = say;
+    this.set({ notice });
+    this.wakeUp();
+  }
+
   /** Show what the agent is doing while thinking ("Searching placement records…"). */
   setDetail(detail) {
     if (this.state.phase === "thinking") this.set({ detail });
@@ -220,6 +247,18 @@ export class VoiceConversation {
         const { text, typed } = this.pendingText;
         this.pendingText = null;
         await this.respond(run, text, null, typed);
+        continue;
+      }
+      if (this.held) {
+        this.set({ phase: "paused", caption: "", captionRole: null, detail: "", notice: this.held.notice });
+        await this.waitForWake();
+        continue;
+      }
+      if (this.pendingSpeech) {
+        const { text, language } = this.pendingSpeech;
+        this.pendingSpeech = null;
+        this.set({ caption: text, captionRole: "assistant", detail: "" });
+        if (!this.state.speakerMuted) await this.say(run, { text, language, phase: "speaking" });
         continue;
       }
       if (this.state.micMuted) {

@@ -1,7 +1,7 @@
 """Ticket business logic: create and look up support tickets.
 
-This service is the single source of truth for tickets. Two callers will use it:
-- the REST API (`/api/tickets`), from Stage 2
+This service is the single source of truth for tickets. Its callers:
+- the REST API (`/api/tickets`), from Stage 2; the page's ticket form uses it too (channel "form")
 - the AI agent's ticket tools, from Stage 5
 
 Neither caller writes to the database directly, and the agent can only report a ticket as created
@@ -35,7 +35,8 @@ logger = logging.getLogger("campusconnect.tickets")
 DUPLICATE_WINDOW = timedelta(minutes=10)
 MAX_ID_ATTEMPTS = 5
 
-Channel = Literal["api", "agent"]
+# Where a ticket came from: the REST API, the agent (conversation), or the page's ticket form.
+Channel = Literal["api", "agent", "form"]
 
 
 @dataclass

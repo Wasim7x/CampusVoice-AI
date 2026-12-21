@@ -9,7 +9,14 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_agent, get_session_store
 from app.core.errors import AppError
-from app.schemas.chat import SESSION_ID_PATTERN, ChatRequest, ChatResponse, PendingTicketSummary, ToolEvent
+from app.schemas.chat import (
+    SESSION_ID_PATTERN,
+    ChatRequest,
+    ChatResponse,
+    PendingTicketSummary,
+    TicketFormDetails,
+    ToolEvent,
+)
 from app.services.agent import Agent, AgentResult
 from app.services.session_store import SessionStore
 from app.services.speech_text import to_speech_text
@@ -32,6 +39,8 @@ def build_response(request: ChatRequest, agent: Agent, result: AgentResult) -> C
         events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
         pending_ticket=PendingTicketSummary(**result.pending_ticket) if result.pending_ticket else None,
         expects=result.expects,
+        ticket_choice=TicketFormDetails(**result.ticket_choice) if result.ticket_choice is not None else None,
+        ticket_form=TicketFormDetails(**result.ticket_form) if result.ticket_form is not None else None,
     )
 
 
@@ -128,4 +137,18 @@ def clear_session(
 ) -> Response:
     """Forget a conversation: its history and any pending ticket draft. Idempotent."""
     sessions.clear(session_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/chat/sessions/{session_id}/ticket-draft", status_code=status.HTTP_204_NO_CONTENT)
+def discard_ticket_draft(
+    session_id: Annotated[str, Path(min_length=8, max_length=64, pattern=SESSION_ID_PATTERN)],
+    sessions: Annotated[SessionStore, Depends(get_session_store)],
+) -> Response:
+    """The student cancelled the ticket form: forget the ticket details collected in this
+    conversation, as cancel_support_ticket does, so Mira doesn't carry on asking for them.
+    The conversation itself is kept. Idempotent; 409 while Mira is answering a message."""
+    with sessions.turn(session_id) as session:
+        session.pending_ticket = None
+        session.ticket_draft = None
     return Response(status_code=status.HTTP_204_NO_CONTENT)

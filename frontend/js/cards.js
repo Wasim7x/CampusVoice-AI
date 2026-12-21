@@ -7,7 +7,7 @@ export const CATEGORY_LABELS = {
   placement_registration: "Placement registration",
   eligibility: "Eligibility",
   documents: "Documents",
-  technical: "Technical",
+  technical: "Technical issue",
   other: "Other",
 };
 const STATUS_LABELS = { open: "Open", in_progress: "In progress", resolved: "Resolved", closed: "Closed" };
@@ -77,7 +77,28 @@ export function confirmCard(data, replies, onAnswer) {
   return card;
 }
 
-/** The ticket the database created (or the recent duplicate it returned). */
+/**
+ * The two ways to raise a ticket, offered when the student asks for one: the form, or answering
+ * Mira's questions (by speaking in voice mode, in the chat otherwise).
+ * labels: { title, form, answer }.
+ */
+export function choiceCard(labels, onForm, onAnswer) {
+  const card = el("article", "action-card action-card--choice");
+  const actions = el("div", "action-card-actions");
+  for (const [text, cls, handler] of [[labels.form, "btn-primary", onForm], [labels.answer, "btn-ghost", onAnswer]]) {
+    const button = el("button", `btn ${cls}`, text);
+    button.type = "button";
+    button.addEventListener("click", handler);
+    actions.append(button);
+  }
+  card.append(el("h3", "", labels.title), actions);
+  return card;
+}
+
+/**
+ * The ticket the database created (or the recent duplicate it returned). A ticket from the form
+ * also shows what was submitted (name, masked email, issue, time), straight from the server's reply.
+ */
 export function ticketCard(data) {
   const card = el("article", "action-card action-card--ticket");
   card.append(
@@ -86,6 +107,10 @@ export function ticketCard(data) {
     detailsList([
       ["Status", statusBadge(data.status)],
       ["Category", CATEGORY_LABELS[data.category] || data.category],
+      ["Name", data.student_name],
+      ["Email", data.email_masked],
+      ["Issue", data.description],
+      ["Raised", data.created_at ? formatDateTime(data.created_at) : ""],
     ]),
     el("p", "action-card-note", data.duplicate
       ? "The same request was made a few minutes ago, so no new ticket was created."

@@ -644,6 +644,211 @@ const scenarios = {
     await page.unroute("**/api/chat/stream");
     await context.close();
   },
+
+  // Pass 6: the ticket form. Mira's replies are scripted (route) with the ticket_choice / ticket_form
+  // a real ticket conversation returns; the form itself posts to the real POST /api/tickets.
+  async ticket_form() {
+    const result = (reply, extra = {}) => ({
+      status: 200, contentType: "application/x-ndjson",
+      body: `${JSON.stringify({ type: "result", data: {
+        session_id: "e2e", reply, source: "agent", language: "en", language_reason: "words", events: [],
+        speech_text: reply, pending_ticket: null, expects: null, ticket_choice: null, ticket_form: null, ...extra,
+      } })}\n`,
+    });
+    const NONE = { student_name: null, email: null, category: null, description: null };
+    // A new address each run: the same email and issue within 10 minutes returns the existing ticket.
+    const RUN = Date.now().toString(36);
+    const CHOICE = "Sure! Would you like to fill out a form, or answer a few questions here?";
+    const send = async (page, text) => {
+      await page.fill("#message-input", text);
+      await page.click("#send-btn");
+    };
+    const dialogOpen = (page) => page.evaluate(() => document.getElementById("ticket-form-dialog").open);
+    const visibleErrors = (page) => page.$$eval(".ticket-field-error:not([hidden])", (ps) => ps.map((p) => `${p.dataset.errorFor}: ${p.textContent}`));
+
+    // ---- text chat: choose the form, validate, review, edit, submit ----
+    const { page, context, errors } = await newPage({ mic: "osc" });
+    const requests = [];
+    page.on("request", (r) => { if (r.url().includes("/api/tickets") || r.url().includes("ticket-draft")) requests.push(`${r.method()} ${r.url()}`); });
+    const chatMessages = [];
+    await page.route("**/api/chat/stream", (route) => {
+      const { message } = JSON.parse(route.request().postData());
+      chatMessages.push(message);
+      route.fulfill(/answer here/i.test(message)
+        ? result("Great. What's your full name?", { expects: "student_name" })
+        : result(CHOICE, { expects: "method", ticket_choice: NONE }));
+    });
+    await page.click("#start-text");
+    await send(page, "I want to raise a ticket");
+    await page.waitForSelector(".action-card--choice", { timeout: 8000 });
+    const labels = await page.$$eval(".action-card--choice button", (bs) => bs.map((b) => `${b.textContent}${b.disabled ? " (disabled)" : ""}`));
+    check("form: Mira offers the form or answering here", labels.join(" | ") === "Fill out a form | Answer here in chat", labels.join(" | "));
+
+    await page.click(".action-card--choice >> text=Fill out a form");
+    check("form: opens as a modal dialog", await dialogOpen(page));
+    check("form: the first empty field has focus", await page.evaluate(() => document.activeElement?.id === "ticket-name"));
+    await page.click("[data-action='review']");
+    const empty = await visibleErrors(page);
+    check("form: an empty form shows a message under each field", empty.length === 4, empty.join(" | "));
+    check("form: invalid fields are marked for screen readers",
+      (await page.$$eval("#ticket-form-dialog [aria-invalid='true']", (els) => els.length)) === 4);
+
+    await page.fill("#ticket-name", "Priya Sharma");
+    await page.fill("#ticket-email", "priya.example.com");
+    await page.selectOption("#ticket-category", "documents");
+    await page.fill("#ticket-description", "short");
+    check("form: typing in a field clears its message", (await visibleErrors(page)).length === 0);
+    await page.click("[data-action='review']");
+    const bad = await visibleErrors(page);
+    check("form: an invalid email and a short description are explained",
+      bad.length === 2 && bad[0].startsWith("email: Please enter a valid email") && bad[1].startsWith("description: Please describe the issue in a little more detail"),
+      bad.join(" | "));
+    check("form: the description counter counts", (await page.textContent("[data-counter]")) === "5 / 1000");
+
+    await page.fill("#ticket-email", `Priya.Sharma.${RUN}@Example.com`);
+    await page.fill("#ticket-description", "My marksheet upload keeps failing on the portal.");
+    await page.click("[data-action='review']");
+    const summary = await page.$$eval("[data-summary] dd", (dds) => dds.map((d) => d.textContent));
+    check("form: review shows what will be sent",
+      JSON.stringify(summary) === JSON.stringify(["Priya Sharma", `priya.sharma.${RUN}@example.com`, "Documents", "My marksheet upload keeps failing on the portal."]),
+      JSON.stringify(summary));
+    check("form: review offers Edit, Submit Ticket and Cancel",
+      (await page.$$eval(".ticket-dialog-actions button:not([hidden])", (bs) => bs.map((b) => b.textContent))).join(",") === "Cancel,Edit,Submit Ticket");
+    await page.click("[data-action='edit']");
+    check("form: Edit goes back with everything kept", (await page.inputValue("#ticket-email")) === `Priya.Sharma.${RUN}@Example.com`);
+    await page.fill("#ticket-name", "Priya K Sharma");
+    await page.click("[data-action='review']");
+    check("form: the edited name is reviewed", (await page.textContent("[data-summary] dd")) === "Priya K Sharma");
+    check("form: nothing was sent before Submit", !requests.some((r) => r.startsWith("POST")), requests.join(" | "));
+
+    await page.click("[data-action='submit']");
+    await page.waitForSelector(".action-card--ticket", { timeout: 8000 }).catch(() => {});
+    check("form: closes after a successful submit", !(await dialogOpen(page)));
+    check("form: submitted to the existing ticket API with the conversation's id",
+      requests.some((r) => /^POST .*\/api\/tickets\?session_id=[\w-]+$/.test(r)), requests.join(" | "));
+    const card = await page.$eval(".action-card--ticket", (c) => ({
+      title: c.querySelector("h3").textContent,
+      id: c.querySelector(".action-card-id").textContent,
+      rows: Object.fromEntries([...c.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling.textContent])),
+    })).catch(() => null);
+    check("form: the ticket card shows the real ID, status and category",
+      card?.title === "Ticket created" && /^CC-[A-HJ-NP-Z2-9]{6}$/.test(card.id) && card.rows.Status === "Open" && card.rows.Category === "Documents",
+      JSON.stringify(card));
+    check("form: and what was submitted (name, masked email, issue, time)",
+      card?.rows.Name === "Priya K Sharma" && card.rows.Email === "pr***@example.com"
+        && card.rows.Issue === "My marksheet upload keeps failing on the portal." && Boolean(card.rows.Raised),
+      JSON.stringify(card?.rows));
+    const lookup = card ? await page.evaluate(async (id) => (await fetch(`/api/tickets/${id}`)).json(), card.id) : null;
+    check("form: the ticket really exists in the database", lookup?.ticket_id === card?.id && lookup?.category === "documents", JSON.stringify(lookup));
+    check("form: the choice card can't be used again",
+      await page.$$eval(".action-card--choice button", (bs) => bs.every((b) => b.disabled)));
+
+    // ---- the server refuses a field: shown under that field ----
+    await send(page, "I need another ticket");
+    await page.waitForFunction(() => document.querySelectorAll(".action-card--choice").length === 2, null, { timeout: 8000 });
+    await page.route("**/api/tickets?*", (route) => route.fulfill({
+      status: 422, contentType: "application/json",
+      body: JSON.stringify({ error: { code: "validation_error", message: "Some details are missing or invalid.",
+        details: [{ field: "email", issue: "Please use your college email address." }] } }),
+    }));
+    await page.locator(".action-card--choice").last().locator("text=Fill out a form").click();
+    await page.fill("#ticket-name", "Rahul Verma");
+    await page.fill("#ticket-email", "rahul@gmail.com");
+    await page.selectOption("#ticket-category", "technical");
+    await page.fill("#ticket-description", "The portal logs me out every few minutes.");
+    await page.click("[data-action='review']");
+    await page.click("[data-action='submit']");
+    await page.waitForSelector("[data-error-for='email']:not([hidden])", { timeout: 5000 }).catch(() => {});
+    check("form: a field the server refuses is shown under that field, back in the edit step",
+      (await visibleErrors(page)).join() === "email: Please use your college email address." && await dialogOpen(page),
+      (await visibleErrors(page)).join(" | "));
+    await page.unroute("**/api/tickets?*");
+
+    // ---- cancel (button and Escape): nothing submitted, the conversation's draft is dropped ----
+    await page.click("[data-action='cancel']");
+    check("form: Cancel closes it", !(await dialogOpen(page)));
+    await page.waitForFunction(() => [...document.querySelectorAll("#chat-log .msg--system")].some((m) => m.textContent.includes("Nothing was submitted")), null, { timeout: 3000 }).catch(() => {});
+    check("form: cancelling says nothing was submitted",
+      (await page.$$eval("#chat-log .msg--system .msg-bubble", (ms) => ms.map((m) => m.textContent))).includes("Ticket form closed. Nothing was submitted."));
+    await sleep(300);
+    check("form: cancelling drops the conversation's ticket draft on the server",
+      requests.some((r) => /^DELETE .*\/api\/chat\/sessions\/[\w-]+\/ticket-draft$/.test(r)), requests.join(" | "));
+    check("form: only one ticket was created", (await page.$$eval(".action-card--ticket", (cs) => cs.length)) === 1);
+
+    await send(page, "raise a ticket");
+    await page.waitForFunction(() => document.querySelectorAll(".action-card--choice").length === 3, null, { timeout: 8000 });
+    await page.locator(".action-card--choice").last().locator("text=Fill out a form").click();
+    await page.keyboard.press("Escape");
+    check("form: Escape cancels too", !(await dialogOpen(page)));
+
+    // ---- or answer here: the choice is sent as the student's message ----
+    await send(page, "raise a ticket");
+    await page.waitForFunction(() => document.querySelectorAll(".action-card--choice").length === 4, null, { timeout: 8000 });
+    await page.locator(".action-card--choice").last().locator("text=Answer here in chat").click();
+    await page.waitForFunction(() => document.querySelector("#chat-log .msg--assistant:last-of-type")?.textContent.includes("full name"), null, { timeout: 8000 }).catch(() => {});
+    check("form: 'Answer here in chat' sends that answer to Mira", chatMessages[chatMessages.length - 1] === "I'll answer here in chat.", chatMessages.join(" | "));
+    await page.screenshot({ path: path.join(SHOTS, "ticket_form_text.png") });
+    // The 422 above was injected on purpose; the browser logs any failed request as a console error.
+    const unexpected = errors.filter((e) => !e.includes("status of 422"));
+    check("form (text): no page errors", unexpected.length === 0, unexpected.join(" | "));
+    await page.unroute("**/api/chat/stream");
+    await context.close();
+
+    // ---- voice mode: the loop holds while the form is open, then Mira says the ticket ID ----
+    const voice = await newPage({ mic: "osc" });
+    const voiceTurns = [];
+    await voice.page.route("**/api/chat/stream", (route) => {
+      const { message } = JSON.parse(route.request().postData());
+      voiceTurns.push(message);
+      route.fulfill(message === "form please"
+        ? result("The form is open on your screen. Please check it and press Submit Ticket.",
+          { ticket_form: { ...NONE, student_name: "Muhammad Wasim" } })
+        : result("Would you like to fill out a form, or tell me the details by speaking?", { expects: "method", ticket_choice: NONE }));
+    });
+    await voice.page.evaluate(() => { window.__utterances.push("Can you raise a ticket", "form please", "thanks, that's all"); });
+    await voice.page.click("#start-voice");
+    await voice.page.waitForFunction(() => document.getElementById("ticket-form-dialog").open, null, { timeout: 30000 }).catch(() => {});
+    check("voice form: saying 'form' opens it, filled in with the name already given",
+      (await dialogOpen(voice.page)) && (await voice.page.inputValue("#ticket-name")) === "Muhammad Wasim");
+    check("voice form: the choice card offers 'Fill by speaking' in voice mode",
+      (await voice.page.$$eval(".action-card--choice button", (bs) => bs.map((b) => b.textContent))).join(",") === "Fill out a form,Fill by speaking");
+    check("voice form: listening pauses while the form is open", await waitPhase(voice.page, "paused", 10000));
+    check("voice form: the pause is explained", (await voice.page.textContent("#voice-notice-text")).includes("paused while the ticket form is open"));
+    await sleep(1500);
+    check("voice form: nothing is heard or sent while the form is open", voiceTurns.length === 2, voiceTurns.join(" | "));
+    await voice.page.fill("#ticket-email", `wasim.khan.${RUN}@example.com`);
+    await voice.page.selectOption("#ticket-category", "placement_registration");
+    await voice.page.fill("#ticket-description", "The registration form keeps showing an error.");
+    await voice.page.click("[data-action='review']");
+    await voice.page.click("[data-action='submit']");
+    await voice.page.waitForSelector(".action-card--ticket", { timeout: 8000 }).catch(() => {});
+    const ticketId = await voice.page.$eval(".action-card--ticket .action-card-id", (p) => p.textContent).catch(() => "");
+    const spelled = `C C ${ticketId.slice(3).split("").join(" ")}`;
+    await voice.page.waitForFunction((text) => window.__spoken.some((s) => s.text?.includes(text)), spelled, { timeout: 8000 }).catch(() => {});
+    check("voice form: Mira says the new ticket's ID, spelled out",
+      Boolean(ticketId) && await voice.page.evaluate((text) => window.__spoken.some((s) => s.text === `Your ticket has been created. The ticket ID is ${text}.`), spelled),
+      JSON.stringify(await voice.page.evaluate(() => window.__spoken.map((s) => s.text))));
+    await voice.page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 3, null, { timeout: 15000 }).catch(() => {});
+    check("voice form: listening continues afterwards", voiceTurns[2] === "thanks, that's all", voiceTurns.join(" | "));
+    await voice.page.screenshot({ path: path.join(SHOTS, "ticket_form_voice.png") });
+    await voice.page.click("#vc-end");
+    check("voice form: no page errors", voice.errors.length === 0, voice.errors.join(" | "));
+    await voice.page.unroute("**/api/chat/stream");
+    await voice.context.close();
+
+    // ---- small screens: the dialog fits ----
+    const phone = await newPage({ mic: "osc" }, { width: 360, height: 640 });
+    await phone.page.route("**/api/chat/stream", (route) => route.fulfill(result(CHOICE, { expects: "method", ticket_choice: NONE })));
+    await phone.page.click("#start-text");
+    await send(phone.page, "raise a ticket");
+    await phone.page.waitForSelector(".action-card--choice", { timeout: 8000 });
+    await phone.page.click(".action-card--choice >> text=Fill out a form");
+    const box = await phone.page.$eval("#ticket-form-dialog", (d) => { const r = d.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; });
+    check("form (360 px): fits the screen", box.left >= 0 && box.right <= 360, JSON.stringify(box));
+    await phone.page.screenshot({ path: path.join(SHOTS, "ticket_form_phone.png") });
+    check("form (360 px): no page errors", phone.errors.length === 0, phone.errors.join(" | "));
+    await phone.context.close();
+  },
 };
 
 for (const [name, run] of Object.entries(scenarios)) {

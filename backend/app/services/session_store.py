@@ -35,6 +35,7 @@ MAX_HISTORY_MESSAGES = 24
 # Also a size budget (about 2,000 tokens): every LLM call resends the history, and the provider's
 # free plan limits tokens per minute. Older turns are dropped first; the latest turn is always kept.
 MAX_HISTORY_CHARS = 8000
+MAX_FORM_TICKETS = 5  # form tickets remembered per conversation (for the model, and to verify IDs)
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,13 @@ class TicketDraft:
     category: str | None = None  # a TicketCategory value
     description: str | None = None
     updated_turn: int = 0  # the last turn in which the student gave or changed a detail
+    # How the student gives the details: "form" (the ticket form on the page) or "conversation"
+    # (one question at a time, by voice or chat). None until they choose, or start giving details.
+    method: str | None = None
+    # A name or email HEARD by speech recognition is read back before going on, because a
+    # recognizer can mishear it ("Wasim" -> "Vasim"). These are the heard details still waiting for
+    # the student's "yes, that's right". Typed details are taken as they are.
+    to_check: tuple[str, ...] = ()
 
     def saved(self) -> dict[str, str]:
         return {name: value for name in TICKET_FIELDS if (value := getattr(self, name))}
@@ -72,6 +80,15 @@ class PendingTicket:
     prepared_turn: int  # the turn in which the summary was shown to the student
 
 
+@dataclass(frozen=True)
+class FormTicket:
+    """A ticket created with the form (POST /api/tickets?session_id=...), outside a chat turn."""
+
+    ticket_id: str
+    category: str
+    after_turn: int  # the number of chat turns completed when it was created
+
+
 @dataclass
 class ConversationSession:
     session_id: str
@@ -89,6 +106,9 @@ class ConversationSession:
     # The turn in which the student asked about a ticket but the reply came without any tool (the
     # forced tool call was rejected by the provider): the next turn still requires one (agent.py).
     ticket_turn_without_tool: int | None = None
+    # Tickets the student created with the ticket form during this conversation (newest last).
+    # The model is told about them, and their IDs count as verified in its replies.
+    form_tickets: list[FormTicket] = field(default_factory=list, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def expire_pending(self, current_turn: int) -> None:
@@ -97,6 +117,14 @@ class ConversationSession:
         The collected details stay in ticket_draft: to go ahead, the summary is shown again."""
         if self.pending_ticket is not None and self.pending_ticket.prepared_turn < current_turn - 1:
             self.pending_ticket = None
+
+    def record_form_ticket(self, ticket_id: str, category: str) -> None:
+        """The student submitted the ticket form: the ticket is created, so the draft is finished."""
+        self.ticket_draft = None
+        self.pending_ticket = None
+        if ticket_id not in {t.ticket_id for t in self.form_tickets}:
+            self.form_tickets.append(FormTicket(ticket_id=ticket_id, category=category, after_turn=self.turns))
+            del self.form_tickets[:-MAX_FORM_TICKETS]
 
     def commit_turn(
         self, messages: list[ChatMessage], max_messages: int = MAX_HISTORY_MESSAGES,

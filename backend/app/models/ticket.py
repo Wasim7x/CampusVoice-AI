@@ -25,7 +25,7 @@ class Ticket(Base):
     category: Mapped[str] = mapped_column(String(40))
     description: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default="open")
-    channel: Mapped[str] = mapped_column(String(10), default="api")  # "api" or "agent"
+    channel: Mapped[str] = mapped_column(String(10), default="api")  # "api", "agent" or "form"
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 

@@ -62,10 +62,15 @@ def choices(llm, start=0):
 # ---------- 1. a ticket conversation always goes through the server's draft ----------
 
 def test_a_whole_ticket_conversation_requires_a_tool_each_turn_and_says_what_it_expects(app):
+    """The spoken flow from the pass 6 brief: choose how -> name -> "is that right?" -> email ->
+    "is that right?" -> category -> description -> summary -> yes -> created."""
     llm = ScriptedLLM(
-        call("prepare_support_ticket"), "I can help with that. First, may I have your full name?",
-        call("prepare_support_ticket", student_name="Muhammad Wasim"), "Thanks, Muhammad. What's your email address?",
-        call("prepare_support_ticket", email="wasim dot khan at gmail dot com"), "Got it. What's the issue about?",
+        call("prepare_support_ticket"), "Sure. Would you like to fill out a form, or tell me the details by speaking?",
+        call("prepare_support_ticket"), "Great. May I have your full name?",
+        call("prepare_support_ticket", student_name="Muhammad Wasim"), "I heard Muhammad Wasim. Is that right?",
+        call("prepare_support_ticket"), "Thanks. What's your email address?",
+        call("prepare_support_ticket", email="wasim dot khan at gmail dot com"), "That's wasim.khan@gmail.com, right?",
+        call("prepare_support_ticket"), "Got it. What's the issue about?",
         call("prepare_support_ticket", category="placement registration"), "What went wrong, in a sentence?",
         call("prepare_support_ticket", description="The registration form keeps showing an error"),
         "I have Muhammad Wasim, wasim.khan@gmail.com, a registration problem. Would you like me to create this support ticket?",
@@ -74,14 +79,18 @@ def test_a_whole_ticket_conversation_requires_a_tool_each_turn_and_says_what_it_
     app.state.llm = llm
     with TestClient(app) as client:
         replies = [say(client, m) for m in (
-            "Can you raise a ticket?", "Muhammad Wasim", "wasim dot khan at gmail dot com",
+            "Can you raise a ticket?", "I'll answer by speaking.", "Muhammad Wasim", "yes",
+            "wasim dot khan at gmail dot com", "yes that's right",
             "it's about placement registration", "The registration form keeps showing an error", "yes",
         )]
     # The first call of every turn had to call a tool; the call after the tool result was free.
-    assert choices(llm) == ["required", "auto"] * 6
+    assert choices(llm) == ["required", "auto"] * 9
     assert [r["expects"] for r in replies] == [
-        "student_name", "email", "category", "description", "confirmation", None,
+        "method", "student_name", "student_name", "email", "email", "category", "description", "confirmation", None,
     ]
+    assert replies[0]["ticket_choice"] == {"student_name": None, "email": None, "category": None, "description": None}
+    assert replies[2]["events"][0]["data"]["status"] == "checking"  # the heard name is read back
+    assert replies[3]["events"][0]["data"]["next_step"] == "Ask only for the email."
     assert replies[-1]["events"][0]["data"]["ticket_created"] is True
     assert replies[-1]["events"][0]["data"]["email_masked"].endswith("@gmail.com")
 
@@ -90,6 +99,7 @@ def test_the_ticket_note_keeps_a_name_given_in_two_parts(app):
     """The recognizer may still end a turn at a pause. The draft keeps "Muhammad", and the next turn's
     prompt tells the model to save the whole name, so it is not replaced by "Wasim"."""
     llm = ScriptedLLM(
+        call("prepare_support_ticket"), "Would you like a form, or to tell me the details by speaking?",
         call("prepare_support_ticket"), "May I have your full name?",
         call("prepare_support_ticket", student_name="Muhammad"), "Thanks, Muhammad. What's your email address?",
         call("prepare_support_ticket", student_name="Muhammad Wasim"), "Got it, Muhammad Wasim. What's your email address?",
@@ -97,13 +107,16 @@ def test_the_ticket_note_keeps_a_name_given_in_two_parts(app):
     app.state.llm = llm
     with TestClient(app) as client:
         say(client, "Can you raise a ticket?")
+        say(client, "by speaking")
         say(client, "Muhammad")
         third = say(client, "Wasim")
-    note = llm.calls[4]["messages"][0].content
+    note = llm.calls[6]["messages"][0].content
     assert 'The name is one word so far: if the student now gives another part of it, save the whole name ("Muhammad" plus that part).' in note
-    assert llm.calls[4]["tool_choice"] == "required"
+    assert llm.calls[6]["tool_choice"] == "required"
     assert third["events"][0]["data"]["saved"]["student_name"] == "Muhammad Wasim"
-    assert third["expects"] == "email"
+    # Heard by voice, so the whole name is read back before the email is asked for.
+    assert 'read back the name "Muhammad Wasim"' in third["events"][0]["data"]["next_step"]
+    assert third["expects"] == "student_name"
 
 
 def rejected():
@@ -115,7 +128,7 @@ def test_a_rejected_forced_call_is_asked_again_without_forcing_and_the_next_turn
     (400 tool_use_failed) and the student got "Sorry, I had trouble answering that"."""
     llm = ScriptedLLM(
         rejected(), "Sure, may I have your name, please?",
-        call("prepare_support_ticket", student_name="Muhammad Wasim"), "Thanks, Muhammad. What's your email address?",
+        call("prepare_support_ticket", student_name="Muhammad Wasim"), "Thanks. Would you like a form, or to tell me the rest?",
     )
     app.state.llm = llm
     with TestClient(app) as client:
@@ -124,7 +137,8 @@ def test_a_rejected_forced_call_is_asked_again_without_forcing_and_the_next_turn
     assert first["reply"] == "Sure, may I have your name, please?"
     assert choices(llm) == ["required", "auto", "required", "auto"]
     assert second["events"][0]["data"]["saved"] == {"student_name": "Muhammad Wasim"}
-    assert second["expects"] == "email"
+    # The name is kept, and the student still chooses how to give the rest (it fills in the form).
+    assert second["expects"] == "method" and second["ticket_choice"]["student_name"] == "Muhammad Wasim"
 
 
 def test_after_a_rejected_forced_call_that_used_a_tool_the_next_turn_is_free(app):
@@ -151,6 +165,7 @@ def test_a_surname_said_alone_is_added_to_a_one_word_name(app):
     """The live run after the first fixes: the tool was called, but with "Wasim" in place of
     "Muhammad" (the note to combine them was ignored), and the email was asked for again."""
     llm = ScriptedLLM(
+        call("prepare_support_ticket"), "Would you like a form, or to tell me the details by speaking?",
         call("prepare_support_ticket"), "Sure, may I have your name, please?",
         call("prepare_support_ticket", student_name="Muhammad"), "Got it. Could you share your email address?",
         call("prepare_support_ticket", student_name="Wasim"), "Thanks, Muhammad Wasim. And your email address?",
@@ -158,12 +173,16 @@ def test_a_surname_said_alone_is_added_to_a_one_word_name(app):
     app.state.llm = llm
     with TestClient(app) as client:
         say(client, "Can you raise a ticket?")
+        say(client, "I'll tell you")
         say(client, "Muhammad")
         third = say(client, "Wasim.")
     result = third["events"][0]["data"]
     assert result["saved"]["student_name"] == "Muhammad Wasim"
-    assert result["next_step"] == "Saved as the rest of the name: Muhammad Wasim. Ask only for the email."
-    assert third["expects"] == "email"
+    assert result["next_step"] == (
+        'Saved as the rest of the name: Muhammad Wasim. Speech recognition can mishear, so read back the '
+        'name "Muhammad Wasim" exactly as saved and ask if that is right. Ask nothing else yet.'
+    )
+    assert third["expects"] == "student_name"
 
 
 def test_a_corrected_name_still_replaces_the_old_one(app):
@@ -326,4 +345,8 @@ def test_the_voice_hint_asks_for_a_count_grouped_by_area_and_a_natural_summary()
 def test_the_ticket_rules_no_longer_say_then_wait(app):
     rules = app.state.tool_registry.capability_text()
     assert "then wait" not in rules  # the model narrated it: "Waiting for user response"
-    assert "Call prepare_support_ticket as soon as the student wants a ticket" in rules
+    # Live (2026-12-21) the model reasoned "ask for name first, then call prepare_support_ticket": the
+    # rules said "one question at a time" and "call it in every turn they give a detail".
+    assert "call prepare_support_ticket right away, even with no details" in rules
+    assert "never pick the first question yourself" in rules and "one question at a time" not in rules
+    assert 'method "form" if they ask for a form, "conversation" only once they choose to answer here' in rules

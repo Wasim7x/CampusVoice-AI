@@ -60,7 +60,24 @@ class ChatResponse(BaseModel):
     # What Mira's reply asks for while a support ticket is being filled in, taken from the server's
     # ticket state: a detail, or "confirmation" for the summary. Voice mode waits longer for the
     # student to finish a name, an email or a description, which are often said slowly, in parts.
-    expects: Literal["student_name", "email", "category", "description", "confirmation"] | None = None
+    # While a heard name or email is read back, it is that detail ("yes" or a corrected one may come);
+    # "method" when Mira asks whether to use the ticket form or answer here.
+    expects: Literal["student_name", "email", "category", "description", "confirmation", "method"] | None = None
+    # Present when Mira offers the two ways to give ticket details: the page shows "Fill out a form"
+    # and "Fill by speaking" buttons. Holds the details saved so far, which fill in the form.
+    ticket_choice: "TicketFormDetails | None" = None
+    # Present when the student chose the form: the page opens it, filled in with these details.
+    # Nothing is created until the student submits it (POST /api/tickets).
+    ticket_form: "TicketFormDetails | None" = None
+
+
+class TicketFormDetails(BaseModel):
+    """Ticket details saved in the conversation so far (any may be missing), to fill in the form."""
+
+    student_name: str | None = None
+    email: str | None = None
+    category: str | None = None
+    description: str | None = None
 
 
 class PendingTicketSummary(BaseModel):

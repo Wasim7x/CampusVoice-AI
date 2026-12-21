@@ -58,6 +58,7 @@ def test_plain_reply_is_a_single_result_line(app, client):
             "session_id": SESSION, "reply": "Hello! How can I help?", "source": "agent", "language": "en",
             "language_reason": "default",  # "Hi" shows no language and there is no conversation yet
             "speech_text": "Hello! How can I help?", "events": [], "pending_ticket": None, "expects": None,
+            "ticket_choice": None, "ticket_form": None,
         },
     }]
 

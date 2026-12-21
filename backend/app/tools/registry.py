@@ -39,6 +39,7 @@ class ToolContext:
     session: Any  # ConversationSession; typed loosely to avoid an import cycle
     user_message: str = ""  # the student's message in this turn (used to check a confirmation)
     turn: int = 0  # this turn's number in the conversation (1, 2, 3...)
+    input_mode: str = "text"  # "voice" when the student's message came from speech recognition
 
 
 @dataclass

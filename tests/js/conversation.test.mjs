@@ -485,3 +485,66 @@ test("a typed Yes/No button answer is never marked uncertain", async () => {
   assert.deepEqual(log.sent[1], { text: "No", typed: true, uncertain: false });
   conversation.end();
 });
+
+// ---------- the ticket form holds the loop (pass 6) ----------
+
+test("while the ticket form is open nothing is heard; afterwards Mira says the result, then listens", async () => {
+  const { conversation, log } = setup(); // listens until cancelled
+  conversation.start();
+  await waitUntil(phaseIs(conversation, "listening"), "listening");
+
+  const notice = { kind: "info", text: "Listening is paused while the ticket form is open." };
+  conversation.hold(notice);
+  await waitUntil(phaseIs(conversation, "paused"), "paused");
+  assert.equal(log.cancels, 1, "the open recognition session is cancelled");
+  assert.deepEqual(conversation.snapshot().notice, notice);
+
+  conversation.resume(); // a tap on the orb does not end the hold
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(conversation.snapshot().phase, "paused");
+  assert.equal(log.listens.length, 1, "no listening while the form is open");
+
+  conversation.release({ say: { text: "Your ticket has been created. The ticket ID is C C 7 K 4 M 2 Q.", language: "en" } });
+  await waitUntil(() => log.listens.length === 2, "listening again");
+  assert.deepEqual(log.spoken, [{ text: "Your ticket has been created. The ticket ID is C C 7 K 4 M 2 Q.", language: "en" }]);
+  assert.equal(conversation.snapshot().notice, null);
+  assert.deepEqual(log.sent, [], "nothing was sent to the agent");
+  conversation.end();
+});
+
+test("a form opened by Mira's reply: she finishes speaking, then the loop waits for the form", async () => {
+  let release;
+  const { conversation, log } = setup({
+    heard: ["form please"],
+    send: async (text, info) => {
+      log.sent.push({ text, ...info });
+      conversation.hold({ kind: "info", text: "Paused for the form." }); // as app.js does when ticket_form arrives
+      release = () => conversation.release();
+      return { reply: "The form is open.", speechText: "The form is open.", language: "en" };
+    },
+  });
+  conversation.start();
+  await waitUntil(phaseIs(conversation, "paused"), "paused after the reply");
+  assert.deepEqual(log.spoken, [{ text: "The form is open.", language: "en" }], "the reply was still spoken");
+  assert.equal(log.listens.length, 1);
+  release();
+  await waitUntil(() => log.listens.length === 2, "listening after the form closed");
+  conversation.end();
+});
+
+test("hold and release do nothing outside voice mode, and ending voice mode forgets a hold", async () => {
+  const { conversation, log } = setup();
+  conversation.hold({ kind: "info", text: "x" });
+  conversation.release({ say: { text: "never said", language: "en" } });
+  assert.equal(conversation.held, null);
+
+  conversation.start();
+  await waitUntil(phaseIs(conversation, "listening"), "listening");
+  conversation.hold(null);
+  await waitUntil(phaseIs(conversation, "paused"), "paused");
+  conversation.end();
+  conversation.start();
+  await waitUntil(() => log.listens.length === 2, "listening in the new session");
+  assert.deepEqual(log.spoken, []);
+  conversation.end();
+});

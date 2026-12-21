@@ -114,18 +114,20 @@ def test_an_ambiguous_category_is_asked_not_guessed():
 
 def test_details_are_saved_one_at_a_time_and_only_the_missing_ones_are_asked(app):
     session = ConversationSession(session_id="s-tools-1", last_active=0.0)
-    first = run_tool(app, session, "prepare_support_ticket", {"student_name": "Priya"}, turn=1)["data"]
+    offered = run_tool(app, session, "prepare_support_ticket", {"student_name": "Priya"}, turn=1)["data"]
+    assert offered["status"] == "choose_method"  # the name is kept, but first: the form, or here?
+    first = run_tool(app, session, "prepare_support_ticket", {"method": "conversation"}, turn=2)["data"]
     assert first["status"] == "collecting"
     assert first["still_needed"] == ["email", "category", "description"]
     assert first["next_step"] == "Ask only for the email."
 
     # The surname comes in the next turn: the model saves the combined name; the email stays.
-    run_tool(app, session, "prepare_support_ticket", {"email": "priya dot sharma at gmail dot com"}, turn=2)
-    second = run_tool(app, session, "prepare_support_ticket", {"student_name": "Priya Sharma"}, turn=3)["data"]
+    run_tool(app, session, "prepare_support_ticket", {"email": "priya dot sharma at gmail dot com"}, turn=3)
+    second = run_tool(app, session, "prepare_support_ticket", {"student_name": "Priya Sharma"}, turn=4)["data"]
     assert second["saved"] == {"student_name": "Priya Sharma", "email": "priya.sharma@gmail.com"}
     assert session.pending_ticket is None  # nothing to confirm yet: details are missing
 
-    unclear = run_tool(app, session, "prepare_support_ticket", {"category": "placement"}, turn=4)["data"]
+    unclear = run_tool(app, session, "prepare_support_ticket", {"category": "placement"}, turn=5)["data"]
     assert "category" in unclear["still_needed"]
     assert "placement registration or eligibility" in unclear["next_step"]
 
@@ -178,7 +180,8 @@ def test_cancel_discards_the_collected_details(app):
 def test_a_conversational_ticket_with_a_topic_change_and_a_resume(app):
     description = "The placement registration page shows an error when I submit."
     llm = ScriptedLLM(
-        "Sure, I can help you raise a ticket. What's your name?",                                   # 1
+        call("prepare_support_ticket"), "Would you like a form, or to tell me the details by speaking?",  # 1
+        call("prepare_support_ticket"), "Sure. What's your name?",                                   # 1b
         call("prepare_support_ticket", student_name="Priya"), "Thanks, Priya. What's your email?",   # 2
         call("prepare_support_ticket", student_name="Priya Sharma", email="priya dot sharma at gmail dot com"),
         "Got it. What is the issue related to?",                                                     # 3
@@ -195,6 +198,7 @@ def test_a_conversational_ticket_with_a_topic_change_and_a_resume(app):
     app.state.llm = llm
     with TestClient(app) as client:
         say(client, "I want to raise a ticket", "voice")
+        say(client, "I'll tell you by speaking", "voice")
         say(client, "Priya", "voice")
         third = say(client, "Sharma. Priya Sharma. My email is priya dot sharma at gmail dot com", "voice")
         assert third["events"][0]["data"]["saved"]["email"] == "priya.sharma@gmail.com"
@@ -218,9 +222,11 @@ def test_a_conversational_ticket_with_a_topic_change_and_a_resume(app):
         assert (ticket.student_name, ticket.email, ticket.category) == ("Priya Sharma", "priya.sharma@gmail.com", "placement_registration")
 
     # What the model was told at the start of each turn about the unfinished ticket.
-    calls_per_turn = [0, 1, 3, 5, 7, 9, 11, 13, 15, 17]
+    calls_per_turn = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
     notes = [last_section(llm, i) for i in calls_per_turn]
-    assert "Ticket" not in notes[0] and "Ticket" not in notes[1]  # no details saved yet
+    assert "Ticket" not in notes[0]  # no ticket yet
+    assert "The student chose to give the details here, one at a time." in notes[1]
+    del notes[1]  # from here, notes[i] is the note for the same turn as before the choice step (pass 6)
     assert 'Ticket in progress. Saved: name "Priya".' in notes[2]
     assert 'The name is one word so far' in notes[2] and '("Priya" plus that part)' in notes[2]
     assert 'name "Priya Sharma"' in notes[3] and "one word so far" not in notes[3]

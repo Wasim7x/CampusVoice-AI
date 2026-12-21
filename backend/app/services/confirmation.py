@@ -47,8 +47,35 @@ _FILLER = {
 }
 
 
+def _tokens(text: str) -> list[str]:
+    return _TOKEN.findall((text or "").lower().replace("\u2019", "'"))
+
+
+# Words that turn "yes, ..." into a correction: "yes but it's spelled with two e's".
+_CORRECTION = {
+    "but", "actually", "wrong", "wait", "sorry", "spell", "spelled", "spelt", "spelling", "change",
+    "instead", "galat", "lekin", "magar", "गलत", "ग़लत", "लेकिन", "मगर",
+}
+
+
+def classify_readback(text: str) -> Answer:
+    """The answer to a read-back ("I heard Muhammad Wasim, is that right?").
+
+    The same rules as a ticket confirmation, with one difference: a yes may go straight on to the
+    next detail ("yes, and it's about my documents"), unless it brings a correction. A false yes
+    costs little here: the full summary is still read back before anything is created.
+    """
+    answer = classify_confirmation(text)
+    if answer != "unclear":
+        return answer
+    tokens = _tokens(text)
+    if tokens and tokens[0] in _YES and not any(t in _CORRECTION for t in tokens):
+        return "yes"
+    return "unclear"
+
+
 def classify_confirmation(text: str) -> Answer:
-    tokens = _TOKEN.findall((text or "").lower().replace("\u2019", "'"))
+    tokens = _tokens(text)
     if not tokens:
         return "unclear"
     if any(t in _NO for t in tokens):

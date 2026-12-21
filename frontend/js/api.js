@@ -5,11 +5,14 @@
 const DEFAULT_TIMEOUT_MS = 20000;
 
 export class ApiError extends Error {
-  constructor(message, { status = 0, code = "network_error" } = {}) {
+  // details: the server's per-field problems for a 422, [{ field, issue }] (the ticket form shows
+  // each one under its field).
+  constructor(message, { status = 0, code = "network_error", details = [] } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.details = Array.isArray(details) ? details : [];
   }
 }
 
@@ -46,7 +49,9 @@ async function request(path, { method = "GET", body, rawBody, timeoutMs = DEFAUL
 
   if (!response.ok) {
     const message = data?.error?.message || `Request failed (HTTP ${response.status}).`;
-    throw new ApiError(message, { status: response.status, code: data?.error?.code || "http_error" });
+    throw new ApiError(message, {
+      status: response.status, code: data?.error?.code || "http_error", details: data?.error?.details,
+    });
   }
   return data;
 }
@@ -157,6 +162,23 @@ export function transcribeAudio(blob, language, sessionId = null) {
     rawBody: blob,
     timeoutMs: 40000,
   });
+}
+
+/**
+ * Submit the ticket form. The same endpoint and rules as every ticket; the session id tells the
+ * server which conversation the form belongs to, so Mira stops asking for those details.
+ */
+export function createTicket(sessionId, details) {
+  return request(`/api/tickets?session_id=${encodeURIComponent(sessionId)}`, {
+    method: "POST",
+    body: details,
+    timeoutMs: 15000,
+  });
+}
+
+/** The ticket form was cancelled: forget the ticket details collected in this conversation. */
+export function discardTicketDraft(sessionId) {
+  return request(`/api/chat/sessions/${encodeURIComponent(sessionId)}/ticket-draft`, { method: "DELETE", timeoutMs: 5000 });
 }
 
 export function clearSession(sessionId) {

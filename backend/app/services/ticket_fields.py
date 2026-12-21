@@ -126,6 +126,30 @@ def match_category(raw: str) -> CategoryMatch:
     return CategoryMatch(None)
 
 
+# ---------- how the student wants to give the details ----------
+
+_FORM_WORDS = re.compile(r"\b(?:forms?|fill(?:ing)?\s+(?:it\s+)?(?:out|in|up))\b|फ़ॉर्म|फॉर्म|फार्म", re.IGNORECASE)
+_TALK_WORDS = re.compile(
+    r"\b(?:speak(?:ing)?|talk(?:ing)?|tell(?:ing)?|say(?:ing)?|voice|chat(?:ting)?|typ(?:e|ing)|conversation|"
+    r"bol(?:kar|ke|ungi|unga)?|bata(?:kar|ke|na|ungi|unga|ti|ta)?)\b|बोल|बता|चैट",
+    re.IGNORECASE,
+)
+
+
+def mentions_form(text: str) -> bool:
+    """The message mentions a form ("give me a form", "फ़ॉर्म"): the agent treats it as a ticket turn."""
+    return bool(_FORM_WORDS.search(text or ""))
+
+
+def match_method(text: str) -> str | None:
+    """The answer to "form, or by speaking?": "form", "conversation", or None when unclear (both
+    kinds of words, or neither), in which case the model reads the answer instead."""
+    form, talk = bool(_FORM_WORDS.search(text or "")), bool(_TALK_WORDS.search(text or ""))
+    if form == talk:
+        return None
+    return "form" if form else "conversation"
+
+
 # ---------- one detail ----------
 
 @dataclass(frozen=True)
