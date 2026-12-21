@@ -44,7 +44,7 @@ from string import Template
 from typing import Any
 
 from app.services.language import Language, LanguageDecision, LanguageReason, analyze_language
-from app.services.llm.base import ChatMessage, LLMProvider, wait_listener
+from app.services.llm.base import ChatMessage, LLMBadResponseError, LLMProvider, wait_listener
 from app.services.prompt_builder import build_system_prompt
 from app.services.session_store import ConversationSession
 from app.services.ticket_fields import FIELD_LABELS
@@ -79,6 +79,33 @@ _GLUED_REPLY = re.compile(
 _TAG = (r"[*_]*\(\s*(?:demo|sample)(?:\s+(?:data|records?|listings?|entr(?:y|ies)))?"
         r"(?:\s*[,;:–—-]\s*not\s[^()\n]*)?\s*\)[*_]*")
 _DATA_TAG = re.compile(rf"^[ \t]*{_TAG}[ \t]*|[ \t]*{_TAG}", re.IGNORECASE | re.MULTILINE)
+# The model narrating the conversation instead of talking: "(Waiting for user response)", "*waits
+# for your answer*", "Awaiting your confirmation." Students heard these read aloud during ticket
+# collection. A reply never needs them, so they are removed (screen, spoken copy and history).
+_STAGE_DIRECTION = re.compile(
+    r"[ \t]*[*_(\[]+\s*(?:waiting|awaiting|waits)\b[^)\]\n]*?"
+    r"\b(?:response|reply|answer|input|confirmation|user|student|you)\b[^)\]\n]*?[)\]*_]+"
+    r"|(?:^|(?<=[.!?।]\s))(?:I'?m\s+|I\s+am\s+|Now\s+)?(?:waiting|awaiting)\s+(?:for\s+)?(?:the\s+|your\s+)?"
+    r"(?:user'?s?\s+|student'?s?\s+)?(?:response|reply|answer|input|confirmation)\b[.!]?",
+    re.IGNORECASE | re.MULTILINE,
+)
+# "The record doesn't list an application link": the tools say "records" everywhere, and the model
+# kept saying it in every live run, even with a prompt rule against it. A person at a helpdesk would
+# say "the listing". Only "the/this/that/its record(s)" changes, so "a demo record", "placement
+# records" and the idiom "for the record" stay as written.
+_RECORD_TALK = re.compile(r"(?<!for )\b(the|this|that|its)\s+record(s?)\b", re.IGNORECASE)
+_IN_THE_RECORD = re.compile(r"\b(listed|mentioned|included|specified|given|provided)\s+in\s+(?:the|this|that|its)\s+records?\b",
+                            re.IGNORECASE)  # "isn't listed in the record" -> "isn't listed"
+# A filler word after the reply's closing question ("What's your email address? Okay."): the model
+# answering for the student. It is dropped.
+_TRAILING_FILLER = re.compile(r"(?<=\?)\s+(?:okay|ok|alright|all right|sure|got it|great|thanks|thank you)[.!]*\s*$",
+                              re.IGNORECASE)
+# A piece of a glued reply that asks the student for something, with or without a question mark
+# ("Please describe the issue."). Nothing after it is kept (see _first_reply).
+_ASKS = re.compile(r"\?|^(?:please\s+|kindly\s+)?(?:could you|can you|would you|tell me|share|describe|provide|"
+                   r"give me|send|spell|let me know)\b", re.IGNORECASE)
+# Words that ask for a support ticket (or a complaint) in English, Hinglish or Hindi.
+_TICKET_WORDS = re.compile(r"\b(?:tickets?|complaints?|complain)\b|टिकट|शिकायत", re.IGNORECASE)
 # Used when a ticket was created but the LLM failed before replying. Filled from the tool result.
 TICKET_CREATED_REPLY = {
     "en": "Your support ticket is {ticket_id} (status: {status}). I couldn't finish the rest of my reply "
@@ -140,6 +167,10 @@ class AgentResult:
     # Why that language: "request" ("Hindi mein samjhao"), "script", "words", "context" (too short
     # to tell, so the conversation's language) or "default".
     language_reason: LanguageReason = "words"
+    # What the reply asks the student for, from the server's ticket state (not the model's words):
+    # a ticket detail ("student_name", "email", "category", "description") or "confirmation". The
+    # page listens longer for a name, an email or a description (they are said slowly, in parts).
+    expects: str | None = None
 
 
 class Agent:
@@ -245,14 +276,29 @@ class Agent:
         context = ToolContext(session=session, user_message=user_text, turn=turn)
         events = state.events
         reply = ""
+        must_use_tool = _ticket_turn(session, turn, user_text)
+        forced_call_failed = False
 
         for round_number in range(self.max_tool_rounds + 1):
             last_round = round_number == self.max_tool_rounds
-            response = self.llm.complete(
-                [system, *session.history, *new_messages],
-                tools=tools,
-                tool_choice="none" if last_round else "auto",
-            )
+            if last_round:
+                tool_choice = "none"
+            elif round_number == 0 and must_use_tool:
+                tool_choice = "required"
+            else:
+                tool_choice = "auto"
+            messages = [system, *session.history, *new_messages]
+            try:
+                response = self.llm.complete(messages, tools=tools, tool_choice=tool_choice)
+            except LLMBadResponseError:
+                if tool_choice != "required":
+                    raise
+                # Live runs (2026-12-21): Groq rejected 5 of 22 forced calls with 400
+                # tool_use_failed, mostly when the model would rather just ask a question ("Can you
+                # raise a ticket?"). Forcing a tool must never cost the student their answer.
+                logger.warning("The forced tool call failed; asking again without forcing it")
+                forced_call_failed = True
+                response = self.llm.complete(messages, tools=tools, tool_choice="auto")
 
             if response.tool_calls and tools and not last_round:
                 new_messages.append(
@@ -271,7 +317,9 @@ class Agent:
                         state.history_content[len(new_messages) - 1] = later
                 continue
 
-            reply = _without_data_tags(_first_reply(_plain_id_hyphens((response.content or "").strip())))
+            reply = _without_stage_directions(
+                _without_data_tags(_first_reply(_plain_id_hyphens((response.content or "").strip())))
+            )
             break
 
         if not reply:
@@ -282,6 +330,8 @@ class Agent:
             reply = UNVERIFIED_TICKET_REPLY[language]
 
         new_messages.append(ChatMessage(role="assistant", content=reply))
+        if forced_call_failed and not events and _TICKET_WORDS.search(user_text):
+            session.ticket_turn_without_tool = turn  # so the next answer (a name, say) is still saved
         session.commit_turn(state.messages_for_history())
         session.language = language  # the fallback for the next message if it shows no language
         logger.info(
@@ -293,7 +343,38 @@ class Agent:
         if pending is not None and pending.prepared_turn == turn:
             pending_summary = {**ticket_summary(pending.data), "question": CONFIRM_QUESTION}
         return AgentResult(reply=reply, language=language, events=events, pending_ticket=pending_summary,
-                           language_reason=state.decision.reason)
+                           language_reason=state.decision.reason, expects=_expected_answer(session, turn, events))
+
+
+def _ticket_turn(session: ConversationSession, turn: int, user_text: str) -> bool:
+    """True when this turn's first model call must call a tool: the student asks for a ticket, or
+    is answering ticket questions (a detail was saved, or the summary was shown, last turn).
+
+    Live runs showed why: asked "Can you raise a ticket?", the model asked for the name without
+    calling prepare_support_ticket, and kept collecting details in its own words for four turns.
+    Nothing was saved on the server, so the per-turn ticket note (what is saved and still needed)
+    never appeared: a name said in two parts became "Wasim", and the email was asked for twice.
+    Requiring a tool lets the model still choose which one (save a detail, look up a ticket,
+    cancel, or search placements if the student changed the subject); it just can't skip saving.
+    """
+    if _TICKET_WORDS.search(user_text) or session.ticket_turn_without_tool == turn - 1:
+        return True
+    pending, draft = session.pending_ticket, session.ticket_draft
+    if pending is not None and pending.prepared_turn == turn - 1:
+        return True
+    return draft is not None and draft.updated_turn == turn - 1
+
+
+def _expected_answer(session: ConversationSession, turn: int, events: list[ToolEventRecord]) -> str | None:
+    """What this turn's reply asks for, read from the server's ticket state after a ticket tool ran."""
+    if not any(e.tool in ("prepare_support_ticket", "create_support_ticket") for e in events):
+        return None
+    pending, draft = session.pending_ticket, session.ticket_draft
+    if pending is not None and pending.prepared_turn == turn:
+        return "confirmation"
+    if draft is not None and draft.missing():
+        return draft.missing()[0]
+    return None
 
 
 def ticket_note(session: ConversationSession, turn: int) -> str | None:
@@ -340,12 +421,21 @@ def _without_data_tags(text: str) -> str:
     return _DATA_TAG.sub("", text).strip()
 
 
+def _without_stage_directions(text: str) -> str:
+    cleaned = _TRAILING_FILLER.sub("", _STAGE_DIRECTION.sub("", text))
+    cleaned = _IN_THE_RECORD.sub(r"\1", cleaned)
+    cleaned = _RECORD_TALK.sub(lambda m: f"{m.group(1)} listing{m.group(2)}", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
 def _first_reply(text: str) -> str:
     """Undo glued replies (see _GLUED_REPLY): keep the text up to its first question.
 
     A reply asks at most one question, so anything after it is the model running ahead
-    (asking the next detail before the student answered). Pieces before the question stay,
-    with the missing space put back.
+    (asking the next detail before the student answered, or answering for the student: "Please
+    describe the issue.Okay."). A request without a question mark counts as the question. Pieces
+    before it stay, with the missing space put back, except one that repeats a piece already kept
+    (seen live: "Your ticket has been created with ID CC-….Your ticket has been created with ID CC-….").
     """
     pieces, start = [], 0
     for join in _GLUED_REPLY.finditer(text):
@@ -355,9 +445,14 @@ def _first_reply(text: str) -> str:
         return text
     pieces.append(text[start:].strip())
     kept: list[str] = []
+    seen: set[str] = set()
     for piece in pieces:
+        same = " ".join(piece.casefold().split()).rstrip(".!। ")
+        if same in seen:
+            continue
+        seen.add(same)
         kept.append(piece)
-        if "?" in piece:
+        if _ASKS.search(piece):
             break
     logger.warning("The model wrote %d replies glued together; kept %d", len(pieces), len(kept))
     return " ".join(kept)

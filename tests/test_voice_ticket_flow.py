@@ -300,8 +300,8 @@ def test_an_unsure_transcript_tells_the_model_to_check_instead_of_guessing(app):
 
 def test_the_list_rule_differs_for_text_and_voice(app):
     rules = app.state.tool_registry.capability_text()
-    assert 'To list opportunities in text chat: a numbered list' in rules
-    assert "By voice, say them in a sentence instead" in rules
+    assert "then in text chat a numbered list" in rules
+    assert 'by voice, a sentence (see "This message")' in rules
 
 
 # ---------- the spoken copy of a reply ----------

@@ -39,7 +39,7 @@ def test_agent_reply_with_language(app):
         "session_id": SESSION, "reply": "Haan, main madad kar sakta hoon.",
         "source": "agent", "language": "hinglish", "language_reason": "words",
         "speech_text": "Haan, main madad kar sakta hoon.",
-        "events": [], "pending_ticket": None,
+        "events": [], "pending_ticket": None, "expects": None,
     }
 
 

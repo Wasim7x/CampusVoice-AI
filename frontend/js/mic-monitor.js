@@ -1,8 +1,11 @@
 // Microphone level monitor for voice mode (Web Audio API; no recording, nothing is uploaded).
 //
-// Two jobs:
+// Three jobs:
 //  1. Voice activity animation: Mira's orb grows with the real microphone level while she listens.
 //  2. Voice interruption: while Mira speaks, sustained speech from the student stops her.
+//  3. End of turn: lastVoiceAt() says when the student was last heard (sound above the room's own
+//     noise level), so a pause between words doesn't end their turn while the recognizer is still
+//     catching up with what they said (stt.js, holdTurnMs).
 //
 // The echo problem: on speakers (not headphones) the microphone also hears Mira. Browser echo
 // cancellation helps, but it doesn't cover every speech engine, so interruption is adaptive:
@@ -11,7 +14,7 @@
 //   - after that, only sound clearly louder than both, lasting long enough to be speech, counts.
 // A tap on the orb always interrupts too, and the setting can switch voice interruption off.
 
-import { VoiceError, voiceError } from "./stt.js";
+import { VoiceError, nextNoiseFloor, speechThreshold, voiceError } from "./stt.js";
 
 export const MONITOR_DEFAULTS = {
   intervalMs: 50,
@@ -119,7 +122,7 @@ export async function requestMicAccess() {
 }
 
 /**
- * Open the microphone and start measuring. Resolves to { arm(onVoice), disarm(), stop() }.
+ * Open the microphone and start measuring. Resolves to { arm(onVoice), disarm(), lastVoiceAt(), stop() }.
  * Rejects with a VoiceError (permission-denied, no-microphone, mic-busy, failed).
  * Call it from a click (or soon after one): browsers only start audio processing after a gesture.
  */
@@ -144,6 +147,8 @@ export async function openMicMonitor({ onLevel = () => {}, options = {} } = {}) 
   const samples = new Float32Array(analyser.fftSize);
   const detector = new InterruptDetector(options);
   let onVoice = null;
+  let noiseFloor = null;
+  let lastVoiceAt = null;
 
   const timer = setInterval(() => {
     analyser.getFloatTimeDomainData(samples);
@@ -151,6 +156,8 @@ export async function openMicMonitor({ onLevel = () => {}, options = {} } = {}) 
     for (const value of samples) sum += value * value;
     const rms = Math.sqrt(sum / samples.length);
     onLevel(levelFromRms(rms));
+    noiseFloor = nextNoiseFloor(noiseFloor, rms);
+    if (rms > speechThreshold(noiseFloor)) lastVoiceAt = performance.now();
     if (detector.sample(rms, performance.now()) && onVoice) {
       const callback = onVoice;
       onVoice = null;
@@ -166,6 +173,10 @@ export async function openMicMonitor({ onLevel = () => {}, options = {} } = {}) 
     disarm() {
       onVoice = null;
       detector.disarm();
+    },
+    /** When speech-level sound was last heard (performance.now() ms), or null. */
+    lastVoiceAt() {
+      return lastVoiceAt;
     },
     stop() {
       clearInterval(timer);

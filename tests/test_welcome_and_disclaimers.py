@@ -150,7 +150,12 @@ def test_the_knowledge_rules_drop_the_demo_note_but_keep_the_honesty_rules(app):
 
 def test_a_created_ticket_is_not_described_as_sent_to_a_college_office(app):
     rules = app.state.tool_registry.capability_text()
-    assert "give it exactly as returned, with no demo note; never say it was sent to a college office" in rules
+    # A live run (2026-12-21) said "You'll receive an email shortly with the details": nothing
+    # sends one, so the rule covers promised emails and replies too.
+    assert (
+        "give it exactly as returned, with no demo note; never say it was sent anywhere or promise an "
+        "email or reply (nobody is notified)" in rules
+    )
     assert "say it is a demo ticket in this app" not in rules
 
 

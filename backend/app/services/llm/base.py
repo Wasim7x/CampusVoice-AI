@@ -16,6 +16,9 @@ from typing import Any, Literal, Protocol
 from app.core.errors import AppError
 
 Role = Literal["system", "user", "assistant", "tool"]
+# "auto": the model decides; "none": no tools (the agent's last round); "required": it must call
+# one (the agent's first round while a ticket is being collected).
+ToolChoice = Literal["auto", "none", "required"]
 
 # Who to tell when a call has to wait before retrying (for example Groq's free plan asking for 20 s
 # after a busy minute). The agent sets it for the duration of one turn, so the chat page can say
@@ -73,7 +76,7 @@ class LLMProvider(Protocol):
         self,
         messages: list[ChatMessage],
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: Literal["auto", "none"] = "auto",
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse: ...
 
 

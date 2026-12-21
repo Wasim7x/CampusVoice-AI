@@ -203,8 +203,9 @@ It is a loop in the browser, `frontend/js/conversation.js`: listen, send, speak,
   muted and error. It has no DOM code: speech recognition, speech synthesis, the microphone monitor
   and the chat request are passed in as functions. `app.js` wires in the real ones and draws each
   phase on Mira's circle.
-- A turn ends when the student pauses for about 1.5 seconds, so there's no Send button. A tap on
-  the circle ends it at once.
+- A turn ends when the student is silent for about 1.5 seconds (2.5 s for a name, email or
+  description, 3 s after an unfinished phrase), so there's no Send button. A tap on the circle
+  ends it at once.
 - What was heard goes to the **same** `/api/chat/stream` as typed text, with `input_mode: "voice"`.
   So the agent, tools, memory and ticket confirmation are exactly the same. There is no second
   "voice agent" to keep in sync.
@@ -333,6 +334,38 @@ I looked for causes in the code first, then fixed each one where it starts:
 engine returned no words under automation; and the conversational ticket didn't finish live
 before the day's free quota ran out, so the last three fixes rest on scripted tests.
 
+## 18. "Muhammad Wasim" was heard as "Muhammad" and Mira asked for the email twice. What was wrong?
+
+Two separate bugs that made each other worse. I ran the real conversation first (Groq, voice mode)
+to see what actually happened, then read the code.
+
+- **The model wasn't saving anything.** Asked "Can you raise a ticket?", gpt-oss answered "May I
+  have your name?" without calling `prepare_support_ticket`, and kept collecting in its own words
+  for four turns. With no server draft, the per-turn note that says what is saved never appeared.
+  So "Muhammad", then "Wasim", looked like two names, and the email was asked twice.
+  - Fix: on a ticket turn the first model call uses `tool_choice: "required"`. A ticket turn means
+    the message mentions a ticket or complaint, or the last turn asked for a detail. Groq's
+    gpt-oss-120b supports it; I checked with one live call before relying on it.
+  - The model still replaced "Muhammad" with "Wasim" in the next live run. So the server now joins
+    a lone second word to a one-word name, in a narrow, tested case.
+- **The end of a turn was measured wrongly.** The browser engine ended a turn 1.5 s after the last
+  *recognition result*, not after the last *sound*. Chrome reports words late, so after a short
+  breath the timer ran out before "Wasim" arrived. Chrome can also end its session by itself,
+  which ended the turn at once. Making the timeout longer would have slowed every reply, which the
+  task said not to do without finding the cause. Instead:
+  - the microphone level monitor (already used for interruption) says when the student last made
+    sound, and the turn is held while they are still talking (at most 4 s without new words);
+  - a session that ends by itself is restarted with the words kept;
+  - the server says what Mira just asked for (`expects`), so only a name, email or description
+    gets 2.5 s. Ordinary questions keep 1.5 s.
+- **Proof.** A browser check replays Chrome-like late results. Against the old frontend it failed
+  4 of 6 ("Muhammad" sent alone, the email split in two), and now it passes. The unit tests include
+  the old behaviour on purpose: with no level monitor (phones), the name is still cut, and the
+  limitations say so.
+
+**Honest limit:** real speech in real Chrome can't be automated, so the end-of-turn fix is
+verified with simulated recognizer timing, not a real microphone.
+
 ## Quick facts
 
 | | |
@@ -340,7 +373,7 @@ before the day's free quota ran out, so the last three fixes rest on scripted te
 | Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 573 automated (`pytest`, scripted fake LLM; includes 50 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 + 1 live scenarios (the conversational ticket did not finish live), 13 first-version browser runs, 159 Mira browser checks, 5 synthetic clips through Whisper |
+| Tests | 617 automated (`pytest`, scripted fake LLM; includes 60 JavaScript unit tests of the voice loop), 20 + 3 + 1 + 2 + 1 live scenarios plus the conversation-flow runs of 21 December, 13 first-version browser runs, 165 Mira browser checks, 5 synthetic clips through Whisper |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |

@@ -65,14 +65,17 @@ def test_mira_is_told_not_to_introduce_herself_again():
 def test_style_rules_ask_for_short_natural_answers():
     system = load_system_template().template
     for rule in (
-        "not a formal chatbot",
+        "friendly, professional person at the campus helpdesk",
         "1 to 3 sentences",
-        "Go into detail only when asked",
+        "natural transitions",
+        "details only when asked",
+        'not every reply starts with "Sure" or "Absolutely"',
         'Never say "As an AI assistant"',
         "understand follow-ups",
         "don't repeat what the student already knows",
         "No headings",
-        "End with a short follow-up question only when it helps",
+        'End with a specific follow-up only when it helps ("Want to hear its eligibility?"), not "Anything else?"',
+        "never about records, tools or the database",
     ):
         assert rule in system, rule
 
@@ -100,10 +103,14 @@ def test_a_search_gives_the_model_a_short_list_and_the_page_the_full_records(app
 
 def test_rules_ask_for_role_and_company_only_then_details_on_request(app):
     rules = app.state.tool_registry.capability_text()
-    assert '"Role – Company" (at most 5), then ask which one they\'d like to hear more about' in rules
-    assert "No other details in the list" in rules
+    assert 'first say how many ("There are five internships for the 2027 batch")' in rules
+    assert '"Role – Company" (at most 5; if more matched, say so)' in rules
+    assert "No other details. Then ask which one they'd like to hear about." in rules
     assert "work out which one from the conversation, call get_company_details" in rules
-    assert "Records have no responsibilities or duration; if asked, say they aren't listed" in rules
+    assert "Responsibilities and duration never are; if asked, say so." in rules
+    # A live run said "The record doesn't list a minimum CGPA, stipend or application deadline"
+    # unasked: gaps are mentioned only when the student asks about them.
+    assert '"not specified" or "not provided" means it isn\'t listed: skip it unless asked' in rules
 
 
 def test_a_follow_up_fetches_the_full_record_and_history_keeps_only_names(app):
@@ -182,8 +189,12 @@ def test_requests_stay_small_through_a_realistic_conversation(app):
     sizes = [_request_chars(c["messages"], c["tools"]) for c in llm.calls]
     # Was < 16,000 (largest 15,770). The conversational ticket rules and the short-reply / one-question
     # rules added ~540 characters (~130 tokens) to every call: largest ~16,430. The demo-data rule
-    # ("don't say so unless asked") added ~60 more: largest 16,483 (2026-12-20).
-    assert max(sizes) < 16500, sizes
+    # ("don't say so unless asked") added ~60 more: largest 16,483 (2026-12-20). The natural-conversation
+    # rules (count first, specific follow-ups, no "record/tool" talk, no promised email) added ~230
+    # after trimming the ticket tool descriptions: largest 16,713 (2026-12-21). Groq counted 2,565
+    # prompt tokens for a first call of ~12,600 characters (~4.9 characters per token), so that is
+    # ~45 tokens per call.
+    assert max(sizes) < 16800, sizes
     # Later turns are not much bigger than early ones: old records are not resent.
     assert sizes[-1] - sizes[0] < 4500, sizes
 

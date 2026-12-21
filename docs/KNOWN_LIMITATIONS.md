@@ -16,10 +16,21 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   model on 19 December 2026; `openai/gpt-oss-120b` passed 20/20. The 3 Mira scenarios were run
   once, plus one re-run after a fix. Model output varies between runs and wordings, so this is good
   evidence, not a guarantee.
-- **The conversational ticket has not passed live end to end.** Its live runs found three bugs
-  (fixed, with scripted tests), and the last run stopped when the day's free quota ran out. The
-  spoken list and the follow-up passed live. See
-  [TESTING.md](TESTING.md#live-runs-voice-conversation).
+- **The conversational ticket passed live once, end to end, with the name said in one go**
+  (21 December 2026, voice mode): every detail asked once, the ticket created after "yes". In the
+  same runs, three problems were found and fixed afterwards, and none of those fixes has been
+  re-run live, because the day's free quota ran out:
+  - a name said in two turns, which the server now joins (one later run saved "Muhammad Wasim",
+    then stopped on the quota before the ticket was created);
+  - a promised confirmation email that doesn't exist (now a rule);
+  - a rejected forced tool call that showed the student an error (now asked again).
+
+  See [TESTING.md](TESTING.md#conversation-flow-end-of-turn-and-natural-replies).
+- **A follow-up about one detail can be answered without a lookup.** Asked "Can you give me the
+  application link?" after the details, the model answered "not listed" without calling the tool,
+  in the baseline and after the fixes. Later turns keep only names, so it didn't have the field.
+  The answer was right, because no demo record has a link, but with real data that included one
+  it could be wrong. The rules say to look it up again; nothing in the code enforces it.
 - **Real speech quality.** Recognition accuracy and voice quality were not tested with a real
   microphone. Judging them needs a person with a microphone and speakers. What was tested:
   - Groq Whisper on five clips made with a Windows English voice (16 kHz): all five came back
@@ -46,13 +57,24 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 - **Turn-based, not full duplex.** Mira listens, then thinks, then speaks. She does not listen while
   she is thinking, so words said then are lost. This is a loop around the browser's speech
   recognition and speech synthesis, not a streaming speech-to-speech model.
-- **The end of a turn is a pause.** It is about 1.5 seconds, or 3 seconds when the words so far end
-  like an unfinished sentence ("I want to know about", "aur", "के").
-  - The check is a word list (English, Hinglish, Hindi). A student who pauses after a phrase that
-    sounds finished ("Tell me about internships", then "for 2027") is still cut off after 1.5 s.
-    The second part then arrives as the next message.
-  - The longer wait works only with the browser engine, which shows the words as they are heard.
+- **The end of a turn is a pause.** It is about 1.5 seconds, 2.5 seconds after Mira asks for a
+  name, email or description, and 3 seconds when the words so far end like an unfinished sentence
+  ("I want to know about", "aur", "के").
+  - The unfinished-sentence check is a word list (English, Hinglish, Hindi). On desktop, sound from
+    the student also holds the turn open, so a phrase that sounds finished followed by more speech
+    is kept together. On a phone there is no level monitor: a student who pauses for 1.5 s after
+    "Tell me about internships" and then says "for 2027" is still cut off, and the second part
+    arrives as the next message.
+  - Sound without new words holds the turn for at most 4 s. In a noisy room (a TV, people talking
+    nearby) a turn can therefore end up to 4 s later than it would in a quiet one.
+  - The longer waits work only with the browser engine, which shows the words as they are heard.
     With Whisper the page hears only sound, so the pause is always 1.5 s.
+  - **The fix for "Muhammad Wasim" heard as "Muhammad" was tested with simulated Chrome results**
+    (late words, a session that ends by itself, microphone sound), in unit tests and the headless
+    browser. It has not been tested with a real microphone and Chrome's real recognizer, which
+    can't be automated here. Check it by hand (README, manual voice checks).
+  - When Mira finishes speaking, recognition starts again. Words said in the first fraction of a
+    second, before it is ready, can be missed.
   - Pressing the circle ends a turn early. There is no way to make a turn longer except to keep
     talking.
 - **Interrupting by voice is approximate.**
@@ -228,17 +250,35 @@ Other behaviour to know about:
   conversation (in server memory, so not across a restart). But the confirmation question counts only
   for the next message: after another topic, or after a "no", a later "yes" creates nothing, and Mira
   must show the summary and ask again.
-- **Collecting ticket details depends on the model saving them.** The server keeps what the model
-  passes to `prepare_support_ticket`. If the model answers without saving a detail, the detail is
-  only in the chat history, and it may be asked for again. In an early live run the model didn't
-  save a name given in two parts. The rules and the per-turn note now ask it to save every detail as
-  it comes, and to combine a surname with a first name already saved.
+- **Collecting ticket details still depends on what the model passes.** On a ticket turn the first
+  model call must now call a tool (`tool_choice: "required"`), so the model can no longer answer
+  without saving anything, which is what it did in the live run before this. But the tool still
+  gets the details the model chose to pass, and the model may pass a wrong one.
+  - A name given in two parts is joined by the server only in a narrow case: the saved name is one
+    word and the student's whole next message is another single word. "Wasim Khan" said after
+    "Muhammad" replaces the name, as a correction would.
+  - The forced tool call also applies when the student changes the topic in the middle of a ticket
+    ("actually, what's the deadline?"). The model can still call a search tool then, so the
+    question is answered, but it can't answer from the conversation alone in that turn.
 - **Everyday category words are a word list.** "placement", "documents", "login problem", "kuch
   aur" and similar map to the five categories; a word that isn't on the list is asked about. Just
   "placement" is asked about on purpose (registration or eligibility?).
 - **Replies glued together are cut.** The model sometimes writes several replies in one answer (seen
   live). The server keeps the text up to the first question. A reply that really needed something
   after its question would lose it, which the rules (one question, at the end) make rare.
+- **Some of the model's wording is fixed by code, not by the model.** The server removes "waiting
+  for your response" narration, fillers after the question and repeated glued sentences, and
+  changes "the record" to "the listing". These are word patterns. A new way of saying the same
+  thing gets through until it is added.
+- **Spoken replies can still sound written.** Live voice replies included "(e.g., placement
+  registration, eligibility or technical)" and dashes in the category question, and some ended
+  with a generic "Anything else I can help with?" despite the rule. The voice prompt can't grow
+  much: each request is close to the size guard (16,713 of 16,800 characters), which protects the
+  free plan's 8,000 tokens a minute.
+- **Forcing a tool call has a cost.** Groq rejects some forced calls (400 `tool_use_failed`: 5 of
+  22 forced calls in the live runs). The turn then takes one or two extra requests before it is asked
+  without forcing. The student gets an answer, but a second or two later, and it uses more of
+  the daily quota.
 - **Progress shows tool steps only.** The page shows "Searching placement records…" and similar
   while it works, but the answer text arrives all at once (no word-by-word streaming).
 - **The chat shown on the page is stored in the browser tab** (sessionStorage). If the connection

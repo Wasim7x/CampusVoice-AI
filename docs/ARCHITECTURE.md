@@ -120,7 +120,7 @@ sequenceDiagram
     G->>L: same messages + tool result
     L-->>G: final text
     G->>G: Check ticket IDs, save the turn to history
-    G-->>B: {"type":"result","data":{reply, speech_text, language, language_reason, events, pending_ticket}}
+    G-->>B: {"type":"result","data":{reply, speech_text, language, language_reason, events, pending_ticket, expects}}
     A->>A: Unlock the session
     B->>B: Show text, sources and cards, then speak speech_text (in voice mode: then listen again)
 ```
@@ -224,15 +224,36 @@ sequenceDiagram
 
 1. Build the messages: the system prompt, the session's recent history (last 24 messages, cut only
    at a turn boundary so a tool call is never separated from its result), and the new message.
-2. Call the LLM with the tool schemas and `tool_choice: "auto"`.
+2. Call the LLM with the tool schemas and `tool_choice: "auto"`, or `"required"` on a ticket turn
+   (`_ticket_turn()`): the message mentions a ticket or complaint (English, Hindi, Hinglish), or
+   the previous turn asked for a ticket detail or showed the summary. In a live run before this,
+   gpt-oss-120b answered "Can you raise a ticket?" and the next three answers without calling
+   `prepare_support_ticket`, so nothing was saved: "Muhammad", then "Wasim", became two names and
+   the email question was asked twice. Forcing the first call makes the model save each answer
+   (or cancel, or check a status). The later rounds of the same turn are `"auto"` again.
+   - Groq rejected 5 of 22 forced calls with 400 `tool_use_failed` in the live runs,
+     mostly when the model would rather just ask a question ("Can you raise a ticket?"). After
+     the provider's own retry, a rejected forced call is asked once more with `"auto"`, so the
+     student still gets an answer. If that turn mentioned a ticket and ended without any tool,
+     the next turn is forced instead, so the first detail (usually the name) is still saved.
 3. If it asks for tools, run each through the registry, append the real results, and call the LLM
    again. At most **4 tool rounds**. A fifth call is made with `tool_choice: "none"` so the loop
    always ends with text.
 4. Clean the reply:
    - hyphen look-alikes in ticket IDs become a plain `-`;
    - several replies glued into one answer (gpt-oss sometimes writes them, and Groq joins them
-     with no space: "…your email?Please share your email.") are cut after the first question, so
-     the glued text never reaches the history, where the next answer would copy and extend it;
+     with no space: "…your email?Please share your email.") are cut after the first question or
+     request ("Please describe…"), so the glued text never reaches the history, where the next
+     answer would copy and extend it. A glued piece that repeats an earlier one is dropped (seen
+     live: "Your ticket has been created….Your ticket has been created…."). A filler after the
+     question ("…registration? Okay.") goes too;
+   - stage directions the model sometimes writes ("*(waiting for the student's response)*",
+     "Waiting for your reply.") are removed. Only brackets or sentences about waiting for an
+     answer match, so "(awaiting approval)" in a real sentence stays;
+   - "the record" becomes "the listing", and "isn't listed in the record" becomes "isn't listed".
+     The tools say "records" everywhere, and the model kept repeating it to students in every live
+     run, even with a prompt rule against it. "A demo record", "placement records" and "for the
+     record" are not changed;
    - a bracketed demo-data tag ("(DEMO DATA)", "*(demo record, not an official notice)*") is
      removed: the page's **Sources** list already shows each record's status. Company names in
      brackets and whole sentences are never changed;
@@ -306,7 +327,7 @@ stateDiagram-v2
     starting --> listening
     greeting --> listening: finished or interrupted
     listening --> hearing: sound or words
-    hearing --> thinking: pause of about 1.5 s (3 s mid-sentence)
+    hearing --> thinking: silence of about 1.5 s (longer mid-sentence or for a name, email, description)
     thinking --> speaking: reply arrives (same /api/chat/stream)
     speaking --> listening: finished, tap, or the student's voice
     listening --> paused: silent twice, errors twice, AI failed twice, tab hidden
@@ -326,6 +347,23 @@ stateDiagram-v2
     of its own, and the rest became a second question.
   - **The last words are kept.** If the turn ends while the recognizer is still finalising its last
     words, they are joined on (`joinTranscript()`); before, they could be dropped.
+  - **Silence, not "no new words".** Chrome reports words late, often half a second or more after
+    they are said. So "Muhammad … Wasim" with a breath in the middle used to end as "Muhammad": the
+    1.5 s timer ran out before "Wasim" arrived. In voice mode the microphone level monitor now
+    records when the student's voice was last heard (`lastVoiceAt()`), and while they are still
+    making sound the turn is held open (`holdTurnMs()` in `stt.js`). Sound with no new words for
+    4 s (`MAX_SOUND_WITHOUT_WORDS_MS`: a fan, a TV) can't hold it any longer. Phones have no level
+    monitor, so there the timer works as before.
+  - **A recognizer that stops by itself is restarted.** Chrome can end a recognition session on its
+    own after a phrase. That used to end the turn at once, with half a sentence. Now, if words were
+    heard and nobody stopped it, recognition starts again (at most 5 times a turn) and the words so
+    far are kept.
+  - **Longer waits for details.** Each reply carries `expects`: what Mira just asked for while a
+    ticket is filled in (`student_name`, `email`, `category`, `description` or `confirmation`). The
+    server works it out from the ticket draft, not from the reply's wording. For a name, an email or
+    a description the turn waits 2.5 s and 12 s for the first word (`DETAIL_TIMING`), because these
+    are said slowly and in parts. Every other turn keeps 1.5 s, so ordinary questions are not
+    slower.
 - **Unsure transcripts.** A turn goes to the server with `speech_uncertain: true` when the
   recognizer reported low confidence, the recording hit its 60-second limit, or the student
   interrupted Mira by voice (their first words came before listening restarted). The prompt then
@@ -501,6 +539,16 @@ sequenceDiagram
   answering ticket questions, has just seen the summary, or moved on. In the last case the model is
   told not to mention the ticket unless the student comes back to it. The details live on the
   server, so trimming the chat history never makes Mira ask for them again.
+- **A name in two parts** (`is_rest_of_name()` in `ticket_tools.py`). When the saved name is one
+  word and the student's whole next message is one other word ("Muhammad", then "Wasim" when asked
+  for the email), the server saves "Muhammad Wasim". In two live runs the model replaced the name
+  instead, even when the per-turn note told it to combine them. It is not applied when the message
+  says more ("No, it's Wasim" is a correction) or Mira had just asked about the name, and the
+  summary is read back before any ticket is created.
+- **What Mira is waiting for** (`expects` in each reply): after a turn that saved ticket details,
+  the next missing detail, or `confirmation` after the summary. It comes from the draft, not from
+  the reply's words. The voice loop uses it to wait longer for a name, email or description (see
+  Turn-taking).
 - **The guard is in code** (`tools/ticket_tools.py`). `create_support_ticket` takes no arguments,
   so the ticket is created from exactly the summary the student saw. It refuses unless:
   - a complete summary is waiting for an answer in this conversation;

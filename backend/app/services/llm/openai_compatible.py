@@ -28,7 +28,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
@@ -42,6 +42,7 @@ from app.services.llm.base import (
     LLMResponse,
     LLMUnavailableError,
     ToolCall,
+    ToolChoice,
     notify_wait,
 )
 
@@ -112,7 +113,7 @@ class OpenAICompatibleProvider:
         self,
         messages: list[ChatMessage],
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: Literal["auto", "none"] = "auto",
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": self.model,

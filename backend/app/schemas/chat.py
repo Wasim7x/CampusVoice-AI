@@ -57,6 +57,10 @@ class ChatResponse(BaseModel):
     # Present when the agent has drafted a ticket and is asking the student to confirm it.
     # The UI shows these details with Yes / No buttons; the draft itself stays on the server.
     pending_ticket: "PendingTicketSummary | None" = None
+    # What Mira's reply asks for while a support ticket is being filled in, taken from the server's
+    # ticket state: a detail, or "confirmation" for the summary. Voice mode waits longer for the
+    # student to finish a name, an email or a description, which are often said slowly, in parts.
+    expects: Literal["student_name", "email", "category", "description", "confirmation"] | None = None
 
 
 class PendingTicketSummary(BaseModel):

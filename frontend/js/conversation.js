@@ -19,7 +19,10 @@
 //   error      voice can't work (e.g. microphone permission denied): text chat is offered
 //
 // Turn detection: the recognizer ends a turn after a short pause (passed in as listen options), so
-// the student never presses Send. Interruption: while Mira speaks, a tap or (optionally) the
+// the student never presses Send. Each listen also gets what Mira's last reply asked for (`expects`,
+// from the server: a ticket detail or a confirmation), so a name or an email said slowly, in parts,
+// gets a longer pause, and the microphone monitor's voice activity, so a student who is still
+// talking isn't cut off while the recognizer catches up. Interruption: while Mira speaks, a tap or (optionally) the
 // student's voice, detected by the microphone monitor, stops her and starts listening.
 // There is no separate voice agent: send() goes through the same chat request as typed text.
 //
@@ -59,9 +62,9 @@ export class VoiceConversation {
    * @param {(opts: object) => {result: Promise, stop: Function, cancel: Function}} deps.listen
    * @param {(opts: object) => Promise<{status: string}>} deps.speak  rejects with {code, message}
    * @param {() => void} deps.stopSpeaking
-   * @param {(text: string, info: {typed: boolean}) => Promise<{reply: string, speechText: string, language: string, meta?: any}>} deps.send
+   * @param {(text: string, info: {typed: boolean}) => Promise<{reply: string, speechText: string, language: string, expects?: string|null, meta?: any}>} deps.send
    * @param {() => string} [deps.recognitionLanguage]  language for the next listen ("en" | "hi" | "hinglish" | "auto")
-   * @param {() => Promise<object|null>} [deps.openMonitor]  microphone monitor {arm(onVoice), disarm(), stop()};
+   * @param {() => Promise<object|null>} [deps.openMonitor]  microphone monitor {arm(onVoice), disarm(), lastVoiceAt(), stop()};
    *   it also gets microphone permission, and rejects with {code} when the microphone can't be used
    * @param {() => boolean} [deps.interruptByVoice]
    * @param {() => boolean} [deps.canListen]  false while the page is in the background
@@ -97,6 +100,7 @@ export class VoiceConversation {
     this.pendingText = null;
     this.sendFailures = 0;
     this.voiceInterrupted = false; // the student's voice stopped Mira: their first words may be missing
+    this.expects = null; // what Mira's last reply asked for (server's `expects`), for the next listen
   }
 
   snapshot() {
@@ -118,6 +122,7 @@ export class VoiceConversation {
   start({ greeting = null } = {}) {
     if (this.active) return;
     const run = ++this.run;
+    this.expects = null;
     this.set({ phase: "starting", caption: "", captionRole: null, detail: "", notice: null });
     this.loop(run, greeting).catch((err) => {
       if (run !== this.run) return;
@@ -278,8 +283,11 @@ export class VoiceConversation {
   hear(run) {
     const afterInterruption = this.voiceInterrupted;
     this.voiceInterrupted = false;
+    const monitor = this.monitor;
     const session = this.deps.listen({
       language: this.deps.recognitionLanguage(),
+      expects: this.expects,
+      voiceActivity: monitor?.lastVoiceAt ? () => monitor.lastVoiceAt() : null,
       onInterim: (text) => {
         if (run === this.run && text) this.set({ phase: "hearing", caption: text, captionRole: "user" });
       },
@@ -326,6 +334,7 @@ export class VoiceConversation {
     }
     if (run !== this.run || !reply) return;
     this.sendFailures = 0;
+    this.expects = reply.expects || null;
     this.set({ caption: reply.reply, captionRole: "assistant", detail: "" });
     if (!reply.speechText || this.state.speakerMuted) return;
     await this.say(run, { text: reply.speechText, language: reply.language, phase: "speaking", meta: reply.meta });

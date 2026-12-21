@@ -7,8 +7,8 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 573 automated pytest tests. Three of them run 50 JavaScript unit tests of the voice loop.
-> - 159 headless browser checks, with simulated speech.
+> - 617 automated pytest tests. Four of them run 60 JavaScript unit tests of the voice loop.
+> - 165 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
 >   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
@@ -437,7 +437,7 @@ schemas are at `/docs`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/health` | Server, database, LLM and STT status (never key values) |
-| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default` |
+| POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket, expects}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default`. `expects` is what Mira just asked for while a ticket is being filled in (`student_name`, `email`, `category`, `description` or `confirmation`), or `null`; the voice loop waits longer for a name, email or description |
 | POST | `/api/chat/stream` | The same turn as newline-delimited JSON. A `{"type": "tool", "tool": ...}` line is sent as each tool starts, then `{"type": "result", "data": ...}` (the same body as `/api/chat`) or `{"type": "error", ...}`. The page uses this one |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation and any ticket draft (used by "Clear chat") |
 | POST | `/api/stt?language=auto\|en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. `auto` (the default) lets Whisper detect the language. Only when `STT_PROVIDER=groq_whisper` |
@@ -475,7 +475,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 573 tests, about 15 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 617 tests, about 15 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```
@@ -505,8 +505,9 @@ The most important ones:
 - **Voice is turn-based, not full duplex.**
   - Mira doesn't listen while she is thinking.
   - The first moment of a voice interruption can be lost.
-  - A turn ends after a pause: 1.5 s, or 3 s when the words so far sound unfinished. A pause after
-    a phrase that sounds finished still ends the turn.
+  - A turn ends after a pause: 1.5 s, 2.5 s after Mira asks for a name, email or description, or
+    3 s when the words so far sound unfinished. On desktop, sound from the student holds the turn
+    open; on a phone a pause after a phrase that sounds finished still ends the turn.
   - On speakers, her own voice can be heard by the microphone. Interruption by voice adapts to
     that, and a tap always works, but headphones work best.
 - **The browser's speech recognition can't detect the language from audio.** In automatic mode it
@@ -557,7 +558,9 @@ stops speaking in text chat.
 1. Press **Start conversation** (or the sound-wave button in text chat). The browser asks for the
    microphone the first time.
 2. Speak. When you pause for about a second and a half, your turn ends: there is no Send button.
-   If your words so far sound unfinished ("I want to know about…"), she waits about 3 seconds.
+   If your words so far sound unfinished ("I want to know about…"), she waits about 3 seconds, and
+   after she asks for your name, email or the problem, about 2.5 seconds. While you are still
+   making sound (on desktop), she keeps listening.
 3. Mira thinks (the circle spins, with the live step underneath), answers on screen and speaks.
    Then she listens again.
 4. Interrupt her at any time by tapping the circle, or by starting to talk. Interrupting by voice
@@ -665,6 +668,10 @@ What it handles:
 - **Pauses mid-sentence (browser engine).** After unfinished words ("about", "for the", "aur",
   "के") the turn waits about 3 s instead of 1.5 s. The words still being recognised when the turn
   ends are kept, not dropped.
+- **A name or email said in parts (browser engine).** Chrome reports words late, so a turn used to
+  end before the second part of "Muhammad … Wasim" arrived. Now, on desktop, the end of a turn is
+  real silence (the microphone level shows the student is still talking). A recognizer that stops
+  by itself mid-turn is restarted with the words kept, and a name, email or description gets 2.5 s.
 - **Spelling hints (Whisper).** Company and role names from Mira's last reply are sent with the
   recording, so a follow-up such as "tell me about Demo Vision AI" is spelled the way she said it.
 - **Room noise (Whisper).** Silence is measured against the room's own noise level, so a fan or
@@ -694,6 +701,8 @@ real microphone and speakers. Try these in Chrome or Edge at http://localhost:80
 | "ok thanks" | Still answered in Hindi |
 | Tap the circle while Mira speaks (or start talking, with headphones) | She stops at once and listens |
 | Ask to raise a ticket, give your details, then say "haan, bana do" | One question at a time; ticket created only after the yes. "Yes but change my email" is not taken as a yes |
+| Asked for your name, say your first name, pause for about two seconds, then your surname (desktop) | One message with the whole name; the summary shows it whole and the email is asked for once |
+| Say a long sentence slowly, with a short pause mid-way after a word that sounds finished (desktop) | One message, not two |
 | During a ticket, say your email aloud: "test dot student at example dot com" | Saved as `test.student@example.com` (check it in the summary) |
 | During a ticket, say "leave it, what documents do I need?", then later "let's finish my ticket" | She answers the question, doesn't mention the ticket again, then carries on without asking for saved details again |
 | Stay silent twice | Pauses: "tap the circle when you want to talk" |

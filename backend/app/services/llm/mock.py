@@ -7,10 +7,15 @@
   fails with a clear "not configured" error rather than silently falling back to mock replies.
 """
 
-from typing import Any, Literal
+from typing import Any
 
 from app.services.language import Language
-from app.services.llm.base import ChatMessage, LLMNotConfiguredError, LLMResponse
+from app.services.llm.base import (
+    ChatMessage,
+    LLMNotConfiguredError,
+    LLMResponse,
+    ToolChoice,
+)
 from app.services.mock_responder import mock_reply
 from app.services.prompt_builder import LANGUAGE_RULES
 
@@ -30,7 +35,7 @@ class MockLLMProvider:
         self,
         messages: list[ChatMessage],
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: Literal["auto", "none"] = "auto",
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         last_user = next((m.content for m in reversed(messages) if m.role == "user"), "") or ""
         return LLMResponse(content=mock_reply(last_user, _reply_language(messages)), finish_reason="stop")
@@ -45,6 +50,6 @@ class UnconfiguredLLMProvider:
         self,
         messages: list[ChatMessage],
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: Literal["auto", "none"] = "auto",
+        tool_choice: ToolChoice = "auto",
     ) -> LLMResponse:
         raise LLMNotConfiguredError("; ".join(self._problems) or f"{self.name} is not configured")

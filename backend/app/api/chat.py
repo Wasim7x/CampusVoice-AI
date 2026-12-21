@@ -31,6 +31,7 @@ def build_response(request: ChatRequest, agent: Agent, result: AgentResult) -> C
         speech_text=to_speech_text(result.reply, result.language),
         events=[ToolEvent(tool=e.tool, ok=e.ok, data=e.data, error=e.error) for e in result.events],
         pending_ticket=PendingTicketSummary(**result.pending_ticket) if result.pending_ticket else None,
+        expects=result.expects,
     )
 
 

@@ -86,6 +86,9 @@ class ConversationSession:
     # pending_ticket: the complete draft whose summary was just shown, awaiting a yes or no.
     ticket_draft: TicketDraft | None = field(default=None, repr=False)
     pending_ticket: PendingTicket | None = field(default=None, repr=False)
+    # The turn in which the student asked about a ticket but the reply came without any tool (the
+    # forced tool call was rejected by the provider): the next turn still requires one (agent.py).
+    ticket_turn_without_tool: int | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def expire_pending(self, current_turn: int) -> None:

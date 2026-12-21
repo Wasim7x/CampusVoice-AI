@@ -590,6 +590,60 @@ const scenarios = {
     check("pauses: no page errors", errors.length === 0, errors.join(" | "));
     await context.close();
   },
+
+  // A name, an email or a sentence said with pauses reaches Mira whole. The server's replies are
+  // scripted here (route), with the `expects` a real ticket conversation returns.
+  async answers_are_heard_whole() {
+    const { page, context, errors, chatBodies } = await newPage({ mic: "osc" });
+    const replies = [
+      ["I can help with that. First, may I have your full name?", "student_name"],
+      ["Thanks, Muhammad. What's your email address?", "email"],
+      ["Got it. What else can I help with?", null],
+      ["The Computer Vision internship closes on 1 February 2027.", null],
+      ["You're welcome!", null],
+    ];
+    let turn = 0;
+    await page.route("**/api/chat/stream", (route) => {
+      const [reply, expects] = replies[Math.min(turn, replies.length - 1)];
+      turn += 1;
+      route.fulfill({
+        status: 200, contentType: "application/x-ndjson",
+        body: `${JSON.stringify({ type: "result", data: {
+          session_id: "e2e", reply, source: "agent", language: "en", language_reason: "words", events: [],
+          speech_text: reply, pending_ticket: null, expects,
+        } })}\n`,
+      });
+    });
+    await page.evaluate(() => {
+      window.__utterances.push(
+        "Can you raise a ticket",
+        // asked for the name: a 1.9 s pause between first and last name (longer than the usual 1.5 s)
+        { parts: [{ text: "Muhammad", after: 200 }, { text: "Wasim", after: 1900 }] },
+        // the recognizer ends its session after the first phrase; the rest arrives in a new session
+        { parts: [{ text: "wasim dot khan", after: 200 }], selfEnd: true },
+        { parts: [{ text: "at gmail dot com", after: 300 }] },
+        // an ordinary question: the rest is reported 1.7 s later, but the microphone hears the student
+        // from 1.0 s (the recognizer reports words late)
+        { parts: [{ text: "what is the deadline", after: 200 }, { text: "for computer vision", after: 1700 }],
+          mic: [[150, 400], [1000, 2250]] },
+        // the same pause with silence in it still ends the turn after the usual pause
+        { parts: [{ text: "thanks", after: 200 }, { text: "bye", after: 1900 }] },
+      );
+    });
+    await page.click("#start-voice");
+    await page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 5, null, { timeout: 45000 }).catch(() => {});
+    const sent = chatBodies.map((b) => JSON.parse(b || "{}")).filter((b) => b.input_mode === "voice").map((b) => b.message);
+    check("whole answers: the request is sent", sent[0] === "Can you raise a ticket", JSON.stringify(sent));
+    check("whole answers: a name with a 1.9 s pause, asked for by Mira, is sent whole", sent[1] === "Muhammad Wasim", sent[1]);
+    check("whole answers: when the recognizer ends by itself mid-email, it listens on and keeps the words",
+      sent[2] === "wasim dot khan at gmail dot com", sent[2]);
+    check("whole answers: while the microphone still hears the student, the turn waits for the words",
+      sent[3] === "what is the deadline for computer vision", sent[3]);
+    check("whole answers: a real 1.9 s silence still ends an ordinary turn (no slower replies)", sent[4] === "thanks", sent[4]);
+    check("whole answers: no page errors", errors.length === 0, errors.join(" | "));
+    await page.unroute("**/api/chat/stream");
+    await context.close();
+  },
 };
 
 for (const [name, run] of Object.entries(scenarios)) {

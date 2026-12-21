@@ -26,6 +26,7 @@ The tools never touch SQL directly and never see settings or environment variabl
 session factory and the list of allowed email domains, nothing else.
 """
 
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,36 @@ def _refuse(message: str) -> AppError:
     return AppError(message, code="tool_refused", status_code=409)
 
 
+_ASKED_ABOUT_NAME = re.compile(r"\b(?:name|naam|spell|surname)\b|नाम", re.IGNORECASE)
+
+
+def is_rest_of_name(saved: str | None, given: str, message: str, previous_reply: str) -> bool:
+    """True when a one-word name just given is the rest of the one-word name saved earlier.
+
+    Seen in two live runs (2026-12-20 and 21): after "Muhammad", asked for the email, the student said
+    just "Wasim". Even with the per-turn note asking it to combine the parts, the model saved "Wasim"
+    in place of "Muhammad" and asked for the email again. So the server keeps both parts when:
+      - the saved name is one word, and the new one is a different single word;
+      - the student's whole message is that word ("No, it's Wasim" stays a correction);
+      - Mira's previous reply did not ask about the name (an answer to "could you repeat your name?"
+        replaces it).
+    The summary is read back before anything is created, so a wrong guess can still be corrected.
+    """
+    if not saved or len(saved.split()) != 1 or len(given.split()) != 1:
+        return False
+    if given.casefold() == saved.casefold():
+        return False
+    said = message.strip().strip(".,!?।").strip()
+    return said.casefold() == given.casefold() and not _ASKED_ABOUT_NAME.search(previous_reply)
+
+
+def _previous_reply(session: Any) -> str:
+    for message in reversed(session.history):
+        if message.role == "assistant" and message.content:
+            return message.content
+    return ""
+
+
 def ticket_summary(data: TicketCreate) -> dict[str, str]:
     return {
         "student_name": data.student_name,
@@ -110,6 +141,14 @@ def register_ticket_tools(
             else:
                 problems.append(f"{FIELD_LABELS[name]}: {check.error}")
 
+        given_name = updates.get("student_name")
+        if given_name and draft.updated_turn < context.turn and is_rest_of_name(
+            draft.student_name, given_name, context.user_message, _previous_reply(session),
+        ):
+            whole = check_field("student_name", f"{draft.student_name} {given_name}", allowed_email_domains)
+            if whole.value is not None:
+                updates["student_name"] = whole.value
+                notes["name"] = f"Saved as the rest of the name: {whole.value}."
         draft = replace(draft, **updates, updated_turn=context.turn)
         session.ticket_draft = draft
         session.pending_ticket = None  # a summary asked about earlier no longer matches: ask again
@@ -125,6 +164,8 @@ def register_ticket_tools(
             next_step = notes.get("ask_category") or notes.get("confirm_email") or (
                 f"Ask only for the {FIELD_LABELS[missing[0]]}."
             )
+            if "name" in notes:
+                next_step = f"{notes['name']} {next_step}"
             return {"ticket_created": False, "status": "collecting", "saved": draft.saved(),
                     "still_needed": missing, "next_step": next_step}
 
@@ -219,10 +260,9 @@ def register_ticket_tools(
     registry.register(Tool(
         name="prepare_support_ticket",
         description=(
-            "Step 1 of a support ticket. Call it as soon as the student wants a ticket, and in every turn "
-            "they give a detail (any of name, email, category, description; saved ones are kept, a new "
-            "value replaces the old). Checks them and says what is still missing, or returns the summary "
-            "to confirm. With no arguments it shows what is saved. Does NOT create the ticket."
+            "Step 1 of a support ticket: save the details the student gives (name, email, category, "
+            "description; saved ones are kept, a new value replaces the old). Returns what is still "
+            "missing, or the summary to confirm; with no arguments, what is saved. Creates nothing."
         ),
         args_model=TicketDetailsArgs,
         handler=prepare,
@@ -231,8 +271,8 @@ def register_ticket_tools(
     registry.register(Tool(
         name="create_support_ticket",
         description=(
-            "Step 2: create the drafted support ticket. Takes no arguments. Call it only after the student "
-            "has answered yes to the confirmation question in their latest message."
+            "Step 2: create the drafted ticket (no arguments), only when the student's latest message "
+            "says yes to the summary."
         ),
         args_model=NoArgs,
         handler=create,

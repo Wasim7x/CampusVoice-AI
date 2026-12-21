@@ -77,10 +77,12 @@ INPUT_HINTS = {
         "The student is talking to you by voice and your reply will be spoken aloud. Their message "
         "came from speech recognition, which can mishear names, emails, IDs and Hinglish words: if a word "
         "doesn't fit, don't silently swap in your own guess; ask, e.g. \"Did you mean computer vision "
-        "internships?\". Write for listening: 1 to 3 short conversational sentences with natural "
-        "transitions, no lists, numbering, dashes or symbols, at most one question. To list "
-        "opportunities from a tool result, name a few in one flowing sentence (\"There's a … internship "
-        "at …, a … role at … and …\"), then ask which one they'd like to hear about."
+        "internships?\". Write for listening: 1 to 3 short conversational sentences, no lists, numbering, "
+        "dashes or symbols, at most one question. For several opportunities, give the count and group them "
+        "by area in one flowing sentence (\"five internships, in data analytics, NLP, computer vision, "
+        "AI/ML and backend\") rather than naming every company, then ask which one they'd like to hear "
+        "about. For one opportunity, say the two or three most useful facts and offer the rest. Read a "
+        "ticket summary back as one natural sentence."
     ),
 }
 # Added when the page reports the recognizer was unsure about this message, or that its start or

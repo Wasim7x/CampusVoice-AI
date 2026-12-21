@@ -74,6 +74,9 @@
   // Each queued step is one listening session: "words", { error }, { text, confidence }, or
   // { parts: [{ text, after }], confidence }: phrases said with pauses (after = ms of silence before
   // each phrase), reported like Chrome does (interim words, then a final result per phrase).
+  // With parts, also: selfEnd: true = the recognizer ends its session by itself after the last
+  // phrase (as Chrome may); mic: [[fromMs, toMs], ...] = when the microphone hears the student
+  // (the level monitor), counted from the start of this session.
   window.__utterances = [];
   window.__recStarts = [];
   class FakeRecognition {
@@ -98,6 +101,11 @@
           at += 150;
           setTimeout(() => emit(index, part.text, true), at);
         });
+        (step.mic || []).forEach(([from, to]) => {
+          setTimeout(() => { if (window.__micGain) window.__micGain.gain.value = 0.6; }, from);
+          setTimeout(() => { if (window.__micGain) window.__micGain.gain.value = 0; }, to);
+        });
+        if (step.selfEnd) setTimeout(() => this._end(), at + 100);
         return;
       }
       setTimeout(() => {

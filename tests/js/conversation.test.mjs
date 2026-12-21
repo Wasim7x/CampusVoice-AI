@@ -445,6 +445,37 @@ test("after the student's voice interrupts Mira, the next turn is marked uncerta
   conversation.end();
 });
 
+test("each listen gets what Mira's last reply asked for, and the monitor's voice activity", async () => {
+  const monitor = { arm() {}, disarm() {}, stop() {}, lastVoiceAt: () => 1234 };
+  const { conversation, log } = setup({
+    heard: ["raise a ticket", "Muhammad Wasim", "yes"],
+    replies: [
+      { reply: "May I have your full name?", speechText: "May I have your full name?", language: "en", expects: "student_name" },
+      { reply: "Would you like me to create this support ticket?", speechText: "Would you…", language: "en", expects: "confirmation" },
+      { reply: "Done.", speechText: "Done.", language: "en" },
+    ],
+    monitor,
+  });
+  conversation.start();
+  await waitUntil(() => log.listens.length === 4, "the fourth listen");
+  assert.deepEqual(log.listens.map((l) => l.expects), [null, "student_name", "confirmation", null]);
+  assert.equal(log.listens[0].voiceActivity(), 1234, "the monitor's last voice time reaches the recognizer");
+  conversation.end();
+  // A new session starts without the old expectation.
+  conversation.start();
+  await waitUntil(() => log.listens.length === 5, "the first listen of the new session");
+  assert.equal(log.listens[4].expects, null);
+  conversation.end();
+});
+
+test("without a monitor (phones) there is no voice activity: the recognizer's words decide", async () => {
+  const { conversation, log } = setup({ heard: ["hello"] });
+  conversation.start();
+  await waitUntil(() => log.listens.length === 2, "the second listen");
+  assert.equal(log.listens[0].voiceActivity, null);
+  conversation.end();
+});
+
 test("a typed Yes/No button answer is never marked uncertain", async () => {
   const { conversation, log } = setup({ heard: [{ text: "hmm", confidence: "low" }] });
   conversation.start();

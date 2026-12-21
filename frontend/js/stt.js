@@ -19,6 +19,14 @@
 // Keeping the whole sentence:
 //   - the turn ends after a pause, but a longer one when the words so far end mid-sentence
 //     ("I want to know about…", "2027 batch ke…"): a breath there is not the end of a question;
+//   - the pause is real silence, not just "no new words": the recognizer reports words late (often
+//     half a second or more after they are said), so a student who resumes after a pause ("Muhammad
+//     … Wasim") would be cut off before their next word arrived. In voice mode the microphone level
+//     monitor shows they are talking again, and that holds the turn open (holdTurnMs);
+//   - while a ticket is being filled in, the server says what Mira just asked for: a name, an email
+//     or a description is often said slowly and in parts, so the turn waits longer (conversationTiming);
+//   - if the recognizer ends its session by itself mid-turn (Chrome may, after a phrase), it is
+//     started again and the words so far are kept, instead of sending half a sentence;
 //   - a turn that ends before the recognizer has finalised its last words keeps them (the
 //     unfinished tail is joined on, never dropped);
 //   - with Whisper, "silence" is measured against the room's own noise level, so a fan or traffic
@@ -42,6 +50,13 @@ const BROWSER_NO_SPEECH_MS = 10000; // stop if the recognizer has reported nothi
 const SERVER_PAUSE_MS = 2500;
 const SERVER_NO_SPEECH_MS = 8000; // give up if nothing louder than background noise is heard
 export const CONVERSATION_TIMING = { pauseMs: 1500, noSpeechMs: 9000 };
+// Answers to "May I have your full name?", "What's your email address?" or "What went wrong?" come
+// slowly and in parts, so the turn waits longer for them (and for the student to start).
+export const DETAIL_TIMING = { pauseMs: 2500, noSpeechMs: 12000 };
+const SLOW_ANSWERS = new Set(["student_name", "email", "description"]);
+// Sound without any new word can't hold a turn open for ever (a fan, a TV, people nearby).
+export const MAX_SOUND_WITHOUT_WORDS_MS = 4000;
+const MAX_RESTARTS = 5; // times a turn may restart a recognizer that ended by itself
 const LEVEL_THRESHOLD = 0.02; // RMS level that counts as speech rather than silence, in a quiet room
 const MAX_LEVEL_THRESHOLD = 0.05; // in a noisy room the threshold follows the noise, but never above this
 const NOISE_FLOOR_RISE = 0.0005; // per 100 ms: how fast the noise estimate may rise between quiet moments
@@ -92,6 +107,24 @@ export function looksUnfinished(text) {
 /** How long a pause ends the student's turn, given what they have said so far. */
 export function turnPauseMs(text, pauseMs) {
   return looksUnfinished(text) ? pauseMs + UNFINISHED_EXTRA_MS : pauseMs;
+}
+
+/** How long a voice-mode turn waits for a pause, given what Mira just asked for (the server's `expects`). */
+export function conversationTiming(expects) {
+  return SLOW_ANSWERS.has(expects) ? DETAIL_TIMING : CONVERSATION_TIMING;
+}
+
+/**
+ * Called when no new words have come for the pause. Returns how much longer to wait, 0 = the turn
+ * is over. `sinceVoiceMs` is the time since the microphone last heard speech-level sound (null when
+ * there is no level meter, e.g. on phones). Still hearing the student means their next words simply
+ * haven't been reported yet; only a real silence of `pauseMs` ends the turn, and sound with no new
+ * word for MAX_SOUND_WITHOUT_WORDS_MS ends it anyway.
+ */
+export function holdTurnMs({ sinceWordsMs, sinceVoiceMs, pauseMs }) {
+  if (sinceVoiceMs === null || sinceVoiceMs === undefined || !Number.isFinite(sinceVoiceMs)) return 0;
+  if (sinceWordsMs >= MAX_SOUND_WITHOUT_WORDS_MS || sinceVoiceMs >= pauseMs) return 0;
+  return Math.min(pauseMs - sinceVoiceMs, MAX_SOUND_WITHOUT_WORDS_MS - sinceWordsMs);
 }
 
 /** The transcript so far: finalised words plus the words still being recognised (never dropped). */
@@ -155,13 +188,13 @@ export function resolveRecognitionLanguage({ override = "auto", conversationLang
 // ---------- public entry point ----------
 
 export function listen({
-  engine, language, maxSeconds = 60, pauseMs, noSpeechMs, sessionId = null,
+  engine, language, maxSeconds = 60, pauseMs, noSpeechMs, sessionId = null, voiceActivity = null,
   onInterim = () => {}, onSpeech = () => {}, onProcessing = () => {},
 }) {
   if (!window.isSecureContext) return failedSession(voiceError("insecure-context"));
   if (engine === "browser") {
     return browserSession({
-      language, maxSeconds, onInterim, onSpeech,
+      language, maxSeconds, onInterim, onSpeech, voiceActivity,
       pauseMs: pauseMs ?? BROWSER_PAUSE_MS, noSpeechMs: noSpeechMs ?? BROWSER_NO_SPEECH_MS,
     });
   }
@@ -180,7 +213,11 @@ function failedSession(error) {
 
 // ---------- engine 1: Web Speech API ----------
 
-function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, noSpeechMs }) {
+/**
+ * `voiceActivity()`: when the microphone last heard speech-level sound (performance.now() ms), from
+ * voice mode's level monitor, or null. It holds the turn open while the student is still talking.
+ */
+function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, noSpeechMs, voiceActivity }) {
   const recognition = new SpeechRecognitionImpl();
   recognition.lang = VOICE_LANGUAGES[language]?.bcp47 || "en-IN";
   recognition.continuous = true; // keep listening through short pauses; we stop it ourselves
@@ -195,13 +232,29 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
   let heardSomething = false;
   let error = null;
   let pauseTimer = null;
+  let lastWordsAt = 0;
+  let stopping = false; // we asked the recognizer to finish (pause, time limit, "send now")
+  let restarts = 0;
   let settle = () => {};
   const timers = [];
 
   // Ask the recognizer to finish. If it never fires "end" (it has happened), settle anyway.
   const end = () => {
+    stopping = true;
     try { recognition.stop(); } catch { /* already stopped */ }
     timers.push(setTimeout(() => settle(), 2000));
+  };
+  // No new words for the pause: end the turn, unless the microphone still hears the student.
+  const pauseOver = (turnPause) => {
+    const now = performance.now();
+    const voiceAt = voiceActivity ? voiceActivity() : null;
+    const hold = holdTurnMs({
+      sinceWordsMs: now - lastWordsAt,
+      sinceVoiceMs: typeof voiceAt === "number" ? now - voiceAt : null,
+      pauseMs: turnPause,
+    });
+    if (hold > 0) pauseTimer = setTimeout(() => pauseOver(turnPause), hold);
+    else end();
   };
   timers.push(setTimeout(() => { hitTimeLimit = true; end(); }, maxSeconds * 1000));
   // Watchdog: if the recognizer reports nothing at all, don't sit on "Listening…" for a minute.
@@ -244,11 +297,13 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
       }
       latestInterim = interim;
       heardSomething = true;
+      lastWordsAt = performance.now();
       onSpeech();
       const soFar = joinTranscript(finalText, interim);
       onInterim(soFar);
       clearTimeout(pauseTimer);
-      pauseTimer = setTimeout(end, turnPauseMs(soFar, pauseMs));
+      const turnPause = turnPauseMs(soFar, pauseMs);
+      pauseTimer = setTimeout(() => pauseOver(turnPause), turnPause);
     };
 
     recognition.onerror = (event) => {
@@ -264,7 +319,23 @@ function browserSession({ language, maxSeconds, onInterim, onSpeech, pauseMs, no
       error = map[event.error] || "failed";
     };
 
-    recognition.onend = () => settle();
+    recognition.onend = () => {
+      // The recognizer ended its session by itself while the student may still be talking (Chrome
+      // can, after a phrase): listen on in the same turn and keep the words so far. The pause timer
+      // still decides when the turn is over.
+      if (!stopping && !cancelled && !hitTimeLimit && heardSomething && restarts < MAX_RESTARTS
+          && (error === null || error === "no-speech")) {
+        restarts += 1;
+        finalText = `${joinTranscript(finalText, latestInterim)} `;
+        latestInterim = "";
+        error = null;
+        try {
+          recognition.start();
+          return;
+        } catch { /* can't restart: finish with what was heard */ }
+      }
+      settle();
+    };
   });
 
   try {

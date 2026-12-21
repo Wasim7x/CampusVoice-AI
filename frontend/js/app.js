@@ -20,7 +20,7 @@ import { collectSources, confirmCard, sourcesBlock, statusCard, ticketCard } fro
 import { VoiceConversation } from "./conversation.js";
 import { renderRichText } from "./format.js";
 import { monitorAllowed, openMicMonitor, requestMicAccess } from "./mic-monitor.js";
-import { CONVERSATION_TIMING, VOICE_LANGUAGES, chooseEngine, listen, resolveRecognitionLanguage } from "./stt.js";
+import { VOICE_LANGUAGES, chooseEngine, conversationTiming, listen, resolveRecognitionLanguage } from "./stt.js";
 import { SPEEDS, isSpeaking, speak, stopSpeaking, ttsSupported } from "./tts.js";
 
 const STORAGE_KEYS = {
@@ -624,7 +624,9 @@ async function sendVoiceTurn(text, { typed = false, uncertain = false } = {}) {
     onTool: (tool) => conversation.setDetail(TOOL_STATUS[tool] || "Working on it…"),
     onWait: (seconds) => conversation.setDetail(waitText(seconds)),
   });
-  return { reply: data.reply, speechText: data.speech_text || "", language: data.language, meta: { item } };
+  return {
+    reply: data.reply, speechText: data.speech_text || "", language: data.language, expects: data.expects || null, meta: { item },
+  };
 }
 
 /** The conversation loop's speak(): Mira's voice, with the reply highlighted in the transcript. */
@@ -657,7 +659,7 @@ const conversation = new VoiceConversation({
     engine: voiceEngine(),
     sessionId: state.sessionId,
     maxSeconds: state.maxRecordingSeconds,
-    ...CONVERSATION_TIMING,
+    ...conversationTiming(options.expects), // longer pauses while a name, email or description is given
     ...options,
   }),
   speak: speakVoiceTurn,
