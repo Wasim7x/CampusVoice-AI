@@ -12,7 +12,9 @@ breaks, that is exactly what we want to know.
 - **All placement information is demo data.** The companies are made up (they all start with
   "Demo"). Please judge whether the assistant is *honest and clear*, not whether the facts are real.
 - **Don't use your real details.** When asked for a name and email, use
-  `Test Student` and `test.student@example.com`. Tickets are only saved in this demo; no email is sent.
+  `Test Student` and `test.student@example.com`. Tickets are saved in this demo app. If the host
+  has set up email, the app sends a confirmation to the address you give (the example address
+  receives nothing) and tells the host.
 - Your messages are sent to an AI service to be answered, and if you speak, your voice is
   turned into text by the browser's speech service.
 

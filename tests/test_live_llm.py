@@ -20,7 +20,9 @@ default pause the run takes about 10 minutes; set LIVE_LLM_PAUSE_SECONDS=0 on a 
 
 import os
 import re
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -197,7 +199,11 @@ def live_client():
     settings = Settings()
     if settings.llm_provider == "mock" or not settings.llm_ready:
         pytest.skip("Configure LLM_PROVIDER, LLM_MODEL and the API key in .env first")
-    settings = settings.model_copy(update={"database_url": "sqlite://"})  # never touch the real DB
+    # Never touch the real database, and never email anyone: these tickets use made-up addresses.
+    settings = settings.model_copy(update={
+        "database_url": "sqlite://", "gmail_client_id": "", "gmail_refresh_token": None,
+        "saved_config_file": Path(tempfile.gettempdir()) / "campusconnect-live-test-none.json",
+    })
     with TestClient(create_app(settings)) as client:
         yield client
 

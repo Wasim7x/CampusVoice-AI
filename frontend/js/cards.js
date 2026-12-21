@@ -11,7 +11,25 @@ export const CATEGORY_LABELS = {
   other: "Other",
 };
 const STATUS_LABELS = { open: "Open", in_progress: "In progress", resolved: "Resolved", closed: "Closed" };
-const DEMO_NOTICE = "Demo ticket system: tickets are saved in this app only and are not sent to a college office.";
+const DEMO_NOTICE = "Demo ticket system: tickets are stored in this app.";
+// What happened to a ticket's two emails, as the server recorded it (user_email_status and
+// admin_email_status). "Sent" appears only when Gmail confirmed the email.
+const EMAIL_LABELS = {
+  student: {
+    sent: "Sent", sending: "Being sent", unconfirmed: "Not confirmed",
+    not_configured: "Not sent (email isn't set up)", failed: "Not sent (email error)",
+  },
+  admin: {
+    sent: "Notified by email", sending: "Being notified", unconfirmed: "Not confirmed",
+    not_configured: "Not notified (email isn't set up)", failed: "Not notified (email error)",
+  },
+};
+
+/** "sent" -> "Sent" (student) or "Notified by email" (admin); "" when the status is unknown. */
+export function emailStatusText(status, who = "student") {
+  if (!status) return "";
+  return EMAIL_LABELS[who][status] || status;
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -111,6 +129,8 @@ export function ticketCard(data) {
       ["Email", data.email_masked],
       ["Issue", data.description],
       ["Raised", data.created_at ? formatDateTime(data.created_at) : ""],
+      ["Confirmation email", emailStatusText(data.user_email_status)],
+      ["Administrator", emailStatusText(data.admin_email_status, "admin")],
     ]),
     el("p", "action-card-note", data.duplicate
       ? "The same request was made a few minutes ago, so no new ticket was created."
@@ -134,6 +154,8 @@ export function statusCard(data) {
       ["Email", data.email_masked],
       ["Raised", raised],
       ["Updated", updated !== raised ? updated : ""], // only when it changed since it was raised
+      ["Confirmation email", emailStatusText(data.user_email_status)],
+      ["Administrator", emailStatusText(data.admin_email_status, "admin")],
     ]),
     el("p", "action-card-note", DEMO_NOTICE),
   );

@@ -64,6 +64,21 @@ class Settings(BaseSettings):
     # Empty means any valid email domain is accepted.
     allowed_email_domains: str = ""
 
+    # Gmail notifications (pass 6, Stage 3). All optional: without them a ticket is still created,
+    # and each email is recorded as "not_configured". The OAuth client comes from Google Cloud
+    # (README: "Gmail notifications"); the refresh token is normally saved by the app when Gmail is
+    # connected (GET /api/config/gmail/connect), so GMAIL_REFRESH_TOKEN is only needed without that.
+    gmail_client_id: str = ""
+    gmail_client_secret: SecretStr | None = None
+    gmail_refresh_token: SecretStr | None = None
+    admin_email: str = ""  # the administrator who is told about every new ticket
+    gmail_redirect_uri: str = "http://localhost:8000/api/config/gmail/callback"  # as registered at Google
+    gmail_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+
+    # Settings saved through the app (the Gmail connection now; the Configure form in Stage 4).
+    # They take priority over .env, which is never written. Git-ignored (instance/).
+    saved_config_file: Path = PROJECT_ROOT / "instance" / "campusconnect.json"
+
     @property
     def allowed_email_domain_list(self) -> list[str]:
         return [d.strip().lower().lstrip("@") for d in self.allowed_email_domains.split(",") if d.strip()]

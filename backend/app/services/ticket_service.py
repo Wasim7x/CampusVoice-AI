@@ -6,6 +6,11 @@ This service is the single source of truth for tickets. Its callers:
 
 Neither caller writes to the database directly, and the agent can only report a ticket as created
 when this service returns one.
+
+Notification emails (pass 6, Stage 3): once a ticket is saved, `create()` hands it to the notifier
+(services/notifications.py), so every caller sends the same two emails. A repeated request gets the
+same ticket back and sends only what certainly was not sent. The notifier never raises: a ticket is
+never lost or refused because of email.
 """
 
 import logging
@@ -14,7 +19,7 @@ import secrets
 import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -39,10 +44,15 @@ MAX_ID_ATTEMPTS = 5
 Channel = Literal["api", "agent", "form"]
 
 
+class TicketNotifier(Protocol):
+    def ticket_created(self, ticket: Ticket) -> Any: ...
+
+
 @dataclass
 class TicketCreateResult:
     ticket: Ticket
     duplicate: bool
+    emails: Any = None  # notifications.TicketEmails, or None when no notifier is set (scripts, some tests)
 
 
 def generate_ticket_id() -> str:
@@ -85,9 +95,15 @@ def check_email_domain(email: str, allowed_domains: list[str]) -> None:
 
 
 class TicketService:
-    def __init__(self, db: Session, allowed_email_domains: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        allowed_email_domains: list[str] | None = None,
+        notifier: TicketNotifier | None = None,
+    ) -> None:
         self.db = db
         self.allowed_email_domains = allowed_email_domains or []
+        self.notifier = notifier
 
     # ---------- create ----------
 
@@ -98,7 +114,7 @@ class TicketService:
             existing = self._find_recent_duplicate(data)
             if existing is not None:
                 logger.info("Duplicate ticket request matched %s; no new ticket created", existing.ticket_id)
-                return TicketCreateResult(ticket=existing, duplicate=True)
+                return TicketCreateResult(ticket=existing, duplicate=True, emails=self._notify(existing))
 
             ticket = self._insert_with_unique_id(data, channel)
         except AppError:
@@ -113,7 +129,11 @@ class TicketService:
             )
 
         logger.info("Ticket %s created (category=%s, channel=%s)", ticket.ticket_id, ticket.category, channel)
-        return TicketCreateResult(ticket=ticket, duplicate=False)
+        # Only now, with the ticket committed, are the emails sent.
+        return TicketCreateResult(ticket=ticket, duplicate=False, emails=self._notify(ticket))
+
+    def _notify(self, ticket: Ticket) -> Any:
+        return self.notifier.ticket_created(ticket) if self.notifier is not None else None
 
     def _find_recent_duplicate(self, data: TicketCreate) -> Ticket | None:
         """Same email + same description within DUPLICATE_WINDOW returns the existing ticket.

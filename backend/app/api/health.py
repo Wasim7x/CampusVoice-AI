@@ -10,6 +10,7 @@ from app.schemas.chat import MAX_MESSAGE_CHARS
 from app.services.stt import MAX_RECORDING_SECONDS
 from app.schemas.health import (
     DatabaseStatus,
+    GmailHealth,
     HealthResponse,
     KnowledgeStatus,
     Limits,
@@ -45,6 +46,9 @@ def health(request: Request, settings: Annotated[Settings, Depends(get_app_setti
         llm=LLMStatus(provider=settings.llm_provider, model=settings.llm_model, ready=settings.llm_ready),
         stt=STTStatus(provider=settings.stt_provider, ready=settings.stt_ready),
         knowledge=KnowledgeStatus(placement_records=placement_count, faqs=faq_count),
+        # Optional: email being off never makes the app "degraded"; tickets are created without it.
+        gmail=GmailHealth(ready=state.gmail.setup.credentials is not None,
+                          admin_email_set=state.gmail.setup.admin_email is not None),
         limits=Limits(max_message_chars=MAX_MESSAGE_CHARS, max_recording_seconds=MAX_RECORDING_SECONDS),
         warnings=warnings,
     )

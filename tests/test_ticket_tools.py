@@ -121,7 +121,11 @@ def test_create_after_yes_in_next_turn_creates_real_ticket(app, session):
     assert data["ticket_created"] is True and data["duplicate"] is False
     assert data["status"] == "open"
     assert data["email_masked"] == "de***@example.com"
-    assert "not been sent to a college office" in data["notice"]
+    assert data["notice"] == "This is an application-level demo ticket, stored in CampusConnect."
+    # Gmail isn't set up in tests: the ticket is created, and the email note says so (pass 6, Stage 3).
+    # The model gets the note in words; the status codes are only in the page's copy.
+    assert data["email_note"].startswith("No confirmation email was sent")
+    assert "user_email_status" not in data and "admin_email_status" not in data
     assert session.pending_ticket is None
 
     with app.state.session_factory() as db:

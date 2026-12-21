@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.services.agent import Agent
+from app.services.notifications import NotificationService
 from app.services.session_store import SessionStore
 from app.services.ticket_service import TicketService
 
@@ -31,10 +32,17 @@ def get_db(request: Request) -> Iterator[Session]:
 
 
 def get_ticket_service(
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> TicketService:
-    return TicketService(db, allowed_email_domains=settings.allowed_email_domain_list)
+    # The same notifier as the agent's ticket tools: every new ticket sends the same two emails.
+    return TicketService(db, allowed_email_domains=settings.allowed_email_domain_list,
+                         notifier=request.app.state.notifications)
+
+
+def get_notifications(request: Request) -> NotificationService:
+    return request.app.state.notifications
 
 
 def get_session_store(request: Request) -> SessionStore:

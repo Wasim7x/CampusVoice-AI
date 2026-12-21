@@ -7,9 +7,9 @@ answers back. Voice and text chat are two ways into **one conversation**: switch
 keeps the history, the language and any ticket in progress.
 
 > **Status: complete prototype, extended with the voice-first Mira experience.**
-> - 687 automated pytest tests. Five of them run 71 JavaScript unit tests (the voice loop and the
->   ticket form's checks).
-> - 202 headless browser checks, with simulated speech.
+> - 735 automated pytest tests. Six of them run 74 JavaScript unit tests (the voice loop, the
+>   ticket form's checks and the ticket card's email statuses).
+> - 203 headless browser checks, with simulated speech.
 > - 20 live scenarios on Groq's `openai/gpt-oss-120b` (20/20), from the first version.
 > - 3 live Mira scenarios, and a live conversation-quality scenario (short replies, a list then
 >   details, switching English, Hinglish and back). See [Testing](docs/TESTING.md).
@@ -40,6 +40,7 @@ keeps the history, the language and any ticket in progress.
 - [Running the backend](#running-the-backend)
 - [Running the frontend](#running-the-frontend)
 - [Configuring AI and speech providers](#configuring-ai-and-speech-providers)
+- [Gmail notifications](#gmail-notifications)
 - [Adding placement records](#adding-placement-records)
 - [Testing ticket creation](#testing-ticket-creation)
 - [API endpoints](#api-endpoints)
@@ -96,6 +97,7 @@ honest about what it does and does not know.
 | User confirmation | Enforced in code: a complete summary, shown in an earlier turn, and a clear yes (word lists for English, Hindi and Hinglish) |
 | Two ways to raise a ticket | Asked for a ticket, Mira offers **Fill out a form** or **Fill by speaking** (**Answer here in chat** in text chat); anything already said is kept and fills in the form. Asked for a form ("Can you give me a form..."), she opens it at once. Only choosing to speak starts the questions. Both end in the same ticket service, rules and IDs |
 | Ticket form | A form with name, email, category and description, checked as you go; then a review step with **Edit**, **Submit Ticket** and **Cancel**. It posts to the same `POST /api/tickets`. In voice mode the microphone pauses while the form is open, and Mira says the new ticket ID afterwards |
+| Notification emails | After a ticket is saved (form, voice or chat), a confirmation goes to the student and a notification to the administrator, through the **Gmail API** with OAuth 2.0. Each email's status is recorded apart from the ticket; "sent" only when Gmail confirms it, a repeated request never sends twice, and an email problem never stops a ticket. Optional: see [Gmail notifications](#gmail-notifications) |
 | Conversational tickets | Mira asks for one detail at a time, and the server keeps each one as it is given. A name or email **heard by speech recognition is read back** ("I heard Muhammad Wasim, is that right?"); the yes or no is checked in code. The student can change the topic, pause ("not now") or cancel ("forget the ticket"), and come back without repeating anything. Spoken emails ("priya dot sharma at gmail dot com") and everyday words for the category ("placement", "login problem") are understood |
 | Ticket lookup | Through the agent, or directly with the **Check a ticket** form (no AI involved). The name is never shown and the email is masked |
 | Spoken output | Browser speech synthesis, reading a speech-ready copy of each reply prepared by the server, with a voice chosen for the reply's language (Mira prefers a female voice in each). A missing Hindi voice gives a notice, not a crash |
@@ -127,6 +129,7 @@ flowchart LR
     AG --> REG["Tool registry<br/>(validation)"]
     REG --> KN["Placement + FAQ tools"] --> J[("JSON files<br/>DEMO DATA")]
     REG --> TK["Ticket tools<br/>(confirmation guard)"] --> DB[("SQLite")]
+    TK --> N["Notifications<br/>(after a ticket is saved)"] --> G["Gmail API<br/>(OAuth 2.0)"]
     AG <--> S["Session store<br/>(memory)"]
 ```
 
@@ -137,6 +140,9 @@ flowchart LR
   to the LLM, which writes the answer.
 - The reply comes back with a speakable copy (`speech_text`), the detected language and the tool
   events. The page builds the sources list and ticket cards from those events.
+- Tickets are created by one `TicketService`, used by the ticket tools and by `POST /api/tickets`
+  (the ticket form). Once a ticket is saved, it hands it to the notification service, which sends
+  the two emails through Gmail and records what happened to each.
 - Voice mode is a loop in the browser (`frontend/js/conversation.js`): listen, then send the words
   to the **same** `/api/chat/stream` with `input_mode: "voice"`, then speak the reply and listen
   again. There is no second agent for voice.
@@ -152,15 +158,19 @@ backend/
   requirements-dev.txt   runtime + test dependencies
   app/
     main.py      app factory: settings, database, tools, error handlers, routers, static frontend
-    api/         HTTP routes: health, chat (+ stream), stt, tickets, placements, faqs
-    core/        configuration (.env), error handling, logging, privacy helpers
+    api/         HTTP routes: health, chat (+ stream), stt, tickets, placements, faqs,
+                 config (connecting Gmail; this computer only)
+    core/        configuration (.env), settings saved by the app (saved_config.py), error
+                 handling, logging, privacy helpers
     database/    SQLAlchemy engine, session, table creation
-    models/      ORM model (Ticket)
+    models/      ORM models (Ticket, TicketNotification)
     prompts/     system prompt, knowledge rules, ticket rules (markdown)
     schemas/     Pydantic request/response models
     services/    agent loop, LLM providers (llm/), session memory, language detection,
                  ticket service, confirmation check, placement and FAQ search, JSON data loader,
-                 Whisper client (stt.py), speakable copy of replies (speech_text.py)
+                 Whisper client (stt.py), speakable copy of replies (speech_text.py),
+                 Gmail client and sign-in (gmail.py), the two emails (email_templates.py),
+                 sending and recording them (notifications.py)
     tools/       tool registry, knowledge tools, ticket tools (the only actions the LLM can request)
 frontend/
   index.html     the page (served at /)
@@ -172,6 +182,8 @@ frontend/
                  tts.js spoken replies
 data/            placement_records.json and faqs.json (DEMO DATA); campusconnect.db is created
                  here at runtime (git-ignored)
+instance/        settings saved by the app, such as the Gmail connection (created when needed;
+                 git-ignored; never commit it)
 scripts/         validate_data.py: check the knowledge files
 tests/           pytest suite (fakes.py holds the scripted fake LLM)
   js/            JavaScript unit tests (node --test), run by tests/test_frontend_js.py
@@ -230,6 +242,11 @@ keys**. Real environment variables override `.env`.
 | `STT_TIMEOUT_SECONDS` / `STT_BASE_URL` | Whisper tuning / endpoint override | `30` / Groq's endpoint |
 | `DATABASE_URL` | SQLAlchemy URL | `data/campusconnect.db` |
 | `ALLOWED_EMAIL_DOMAINS` | comma-separated domains for ticket emails | *(empty = any)* |
+| `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` | your Google OAuth client ([Gmail notifications](#gmail-notifications)) | *(empty = no emails)* |
+| `ADMIN_EMAIL` | who is told about every new ticket | *(empty)* |
+| `GMAIL_REFRESH_TOKEN` | only for a token from elsewhere; normally the app saves it when you connect Gmail | *(empty)* |
+| `GMAIL_REDIRECT_URI` / `GMAIL_TIMEOUT_SECONDS` | must match the redirect URI registered at Google / Gmail wait | `http://localhost:8000/api/config/gmail/callback` / `10` |
+| `SAVED_CONFIG_FILE` | settings saved by the app (they take priority over `.env`) | `instance/campusconnect.json` |
 | `PLACEMENT_DATA_FILE` / `FAQ_DATA_FILE` | path to a JSON file | `data/placement_records.json` / `data/faqs.json` |
 | `APP_ENV` / `LOG_LEVEL` | `development`, `test`, `production` / `DEBUG`…`ERROR` | `development` / `INFO` |
 
@@ -322,6 +339,114 @@ If Whisper is selected but has no key, the page falls back to the browser engine
 [Dictation and speech recognition engines](#dictation-and-speech-recognition-engines) and
 [Spoken replies](#spoken-replies-text-to-speech).
 
+## Gmail notifications
+
+After every new ticket (ticket form, voice or chat), CampusConnect sends two emails through the
+**Gmail API**, as the Gmail account you connect:
+
+| Email | To | Contains |
+|---|---|---|
+| **CampusConnect — Support Ticket Confirmation** | the address the student gave | name, ticket ID, category, description, creation date (UTC), status, a short confirmation. Replies go to the administrator |
+| **CampusConnect — New Support Ticket CC-…** | `ADMIN_EMAIL` | ticket ID, the student's name and email, category, the complete description, creation time, how it was raised. Replies go to the student |
+
+This is optional. Without it, tickets work as before: nothing is emailed, and the ticket card and
+Mira say so.
+
+### How it behaves
+
+- **The ticket comes first.** Emails are sent only after the ticket is saved, and an email problem
+  never makes ticket creation fail.
+- **Honest status.** Each email's outcome is stored in its own table (`ticket_notifications`),
+  apart from the ticket. It is shown on the ticket card and returned by the API:
+
+  | Status | Meaning |
+  |---|---|
+  | `sent` | Gmail confirmed it (with a message ID). The only status that says "sent" |
+  | `not_configured` | Gmail isn't connected, or no `ADMIN_EMAIL` is set |
+  | `failed` | Gmail refused it or couldn't be reached; it certainly wasn't sent |
+  | `unconfirmed` | No clear answer (a timeout): it may have been sent |
+
+  Mira says only what the server reports ("A confirmation email was sent to pr\*\*\*@example.com"
+  or "No confirmation email was sent").
+- **No duplicates.** Each email is claimed in the database before it is sent (one per ticket and
+  kind). If the same ticket is submitted again, it is matched as a duplicate. Only emails that
+  certainly were not sent (`failed`, `not_configured`) are tried again. An `unconfirmed` email is
+  never re-sent.
+
+### Setting it up (about 10 minutes, once)
+
+You need a Google account for sending (a Gmail address) and a Google Cloud project. Google renames
+console menus from time to time; the names below were current in 2026.
+
+1. **Create a project.** Open https://console.cloud.google.com/, then the project picker at the
+   top, then **New project**. Name it, for example "CampusConnect".
+2. **Enable the Gmail API:**
+   1. Open **APIs & Services**, then **Library**.
+   2. Search for **Gmail API**.
+   3. Click **Enable**.
+3. **Set up the consent screen.** Open **APIs & Services**, then **OAuth consent screen** (shown
+   as **Google Auth Platform**):
+   - **App name:** "CampusConnect". **Support email:** your address.
+   - **Audience:** **External**. Leave the publishing status at **Testing**.
+   - **Test users:** add the Gmail account that will send the emails.
+   - Scopes don't need to be added here; the app asks for `gmail.send` when you connect.
+4. **Create the OAuth client:**
+   1. Open **Clients** (or **Credentials**), then **Create client**.
+   2. Choose the application type **Web application**.
+   3. Under **Authorized redirect URIs**, add exactly:
+      `http://localhost:8000/api/config/gmail/callback`
+      (if you run the app on another port, use that port here and in `GMAIL_REDIRECT_URI`).
+   4. Click **Create**, and copy the **Client ID** and **Client secret**.
+5. **Add them to `.env`** (never commit it):
+   ```
+   GMAIL_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
+   GMAIL_CLIENT_SECRET=GOCSPX-...
+   ADMIN_EMAIL=placement.office@yourcollege.edu
+   ```
+   Restart the server. The log says
+   `Gmail notifications: off (Gmail is not connected yet: open /api/config/gmail/connect ...)`.
+6. **Connect the sending account.** On the computer running the app, open
+   http://localhost:8000/api/config/gmail/connect:
+   1. Choose the test-user account.
+   2. On "Google hasn't verified this app" (expected in Testing mode), click **Continue**.
+   3. Tick **Send email on your behalf**, then **Continue**.
+
+   The page says **Gmail connected as …**. The app saves the access in
+   `instance/campusconnect.json` (git-ignored, not `.env`) and starts using it at once, with no
+   restart.
+7. **Check:** http://localhost:8000/api/config/gmail/status shows `"ready": true`. Then raise a
+   ticket with the form, using **your own address**. The card shows **Confirmation email: Sent**
+   and **Administrator: Notified by email**, and both emails arrive. The first time, check the
+   spam folder.
+
+### Good to know
+
+- **Permissions.** The app asks only for `gmail.send` (send, not read) and your address. Nothing
+  else in your mailbox is reachable.
+- **Testing mode expires.** While the consent screen is in Testing mode, Google ends the access
+  after **7 days**. Emails then show `failed`, and the log shows `gmail_auth_failed`. Open
+  `/api/config/gmail/connect` again. Publishing the app removes that limit (Google may ask for
+  verification).
+- **This computer only.** The `/api/config/...` addresses answer only on the computer running the
+  app, because the app has no login.
+- **Secrets stay on the server.** No key, secret or token is ever sent to the page or written to a
+  log; the one-time code in Google's return address is hidden in the access log.
+- **The app emails whatever address a student types,** from your account. Set
+  `ALLOWED_EMAIL_DOMAINS` to your college's domain to limit that. Gmail's own daily sending limits
+  apply.
+- **Where settings come from.** A connection saved by the app wins over `GMAIL_REFRESH_TOKEN`, and
+  `.env` is never changed. A configuration screen for all of this is planned (pass 6, Stage 4).
+
+**Troubleshooting**
+
+| You see | Fix |
+|---|---|
+| `redirect_uri_mismatch` at Google | The redirect URI at Google must equal `GMAIL_REDIRECT_URI`, character for character (`localhost`, not `127.0.0.1`; same port) |
+| "Access blocked" / `access_denied` | Add the account as a **Test user** on the consent screen |
+| "permission to send email was not given" | Connect again and tick **Send email on your behalf** |
+| Emails `failed` with `gmail_auth_failed` | The access was revoked or expired (Testing mode: 7 days). Connect again |
+| `not_configured` | `/api/config/gmail/status` lists what is missing |
+
 ## Adding placement records
 
 Placement records live in `data/placement_records.json` and FAQs in `data/faqs.json`. **All
@@ -385,8 +510,10 @@ http://localhost:8000/api/placements?role_keywords=AI&job_type=internship&batch=
 
 ## Testing ticket creation
 
-Tickets are **application-level demo tickets**. They are stored in `data/campusconnect.db` and are
-not sent to any college office. To reset them, stop the server and delete that file.
+Tickets are **application-level demo tickets**, stored in `data/campusconnect.db`. With Gmail
+connected ([Gmail notifications](#gmail-notifications)), each new ticket emails a confirmation to
+the student's address and a notification to `ADMIN_EMAIL`; without it nothing is emailed, and the
+ticket card says so. To reset the tickets, stop the server and delete that file.
 
 **1. Through the assistant** (needs a real LLM; mock mode does not call tools):
 
@@ -395,7 +522,8 @@ not sent to any college office. To reset them, stop the server and delete that f
    - **Form:** fill it in (try an empty form, a bad email or a short description to see the
      messages), press **Review**, then **Edit** or **Submit Ticket**. A **Ticket created** card shows
      the ID, status, category and what you submitted. **Cancel** (or Esc) submits nothing. In voice
-     mode, listening pauses while the form is open; afterwards Mira says the ticket ID.
+     mode, listening pauses while the form is open; afterwards Mira says the ticket ID and whether
+     the confirmation email was sent. The card shows both emails' status.
    - **Speaking / chat:** continue with step 2. Saying "the form" by voice opens the form too, with
      anything you already gave filled in.
    - Ask for a form directly ("Can you give me a form to fill in?"): the form opens without the
@@ -450,14 +578,17 @@ schemas are at `/docs`.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/health` | Server, database, LLM and STT status (never key values) |
+| GET | `/api/health` | Server, database, LLM, STT and Gmail status (never key values) |
 | POST | `/api/chat` | One agent turn: `{session_id, message, input_mode}` → `{reply, speech_text, language, language_reason, source, events, pending_ticket, expects}`. `input_mode` is `text` (default) or `voice`. `language_reason` says why the language was chosen: `request` ("Hindi mein batao"), `script`, `words`, `context` (a short message keeps the conversation's language) or `default`. `expects` is what Mira just asked for while a ticket is being filled in (`student_name`, `email`, `category`, `description`, `confirmation`, or `method` for "form or speaking?"; a read-back of a heard name or email is that field), or `null`; the voice loop waits longer for a name, email or description. `ticket_choice` (offer the form or answering here) and `ticket_form` (open the form) carry the details saved so far, to fill in the form |
 | POST | `/api/chat/stream` | The same turn as newline-delimited JSON. A `{"type": "tool", "tool": ...}` line is sent as each tool starts, then `{"type": "result", "data": ...}` (the same body as `/api/chat`) or `{"type": "error", ...}`. The page uses this one |
 | DELETE | `/api/chat/sessions/{session_id}` | Forget a conversation and any ticket draft (used by "Clear chat") |
 | DELETE | `/api/chat/sessions/{session_id}/ticket-draft` | Forget only the ticket details collected in a conversation (the ticket form's **Cancel**); `409` while Mira is answering |
 | POST | `/api/stt?language=auto\|en\|hi\|hinglish` | Transcribe a recording (raw audio body, max 5 MB) with Groq Whisper. `auto` (the default) lets Whisper detect the language. Only when `STT_PROVIDER=groq_whisper` |
-| POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat. The ticket form adds `?session_id=…`: the ticket is stored with channel `form`, and that conversation's ticket draft is finished (Mira knows the new ID) |
-| GET | `/api/tickets/{ticket_id}` | Ticket status: no name, masked email. The ID's case and dash are optional |
+| POST | `/api/tickets` | Create a support ticket: `201` when new, `200` with `"duplicate": true` for a repeat. The ticket form adds `?session_id=…`: the ticket is stored with channel `form`, and that conversation's ticket draft is finished (Mira knows the new ID). The response also says what happened to the two emails: `user_email_status` and `admin_email_status` (`sent` only when Gmail confirmed it, `failed`, `not_configured`, `unconfirmed`), and `email_note` in words |
+| GET | `/api/tickets/{ticket_id}` | Ticket status: no name, masked email, and `user_email_status` / `admin_email_status`. The ID's case and dash are optional |
+| GET | `/api/config/gmail/status` | Whether Gmail can send, where each setting comes from (saved or `.env`), and what is missing. Never a key or token. **This computer only** (403 otherwise) |
+| GET | `/api/config/gmail/connect` | Open in the browser to connect the Gmail account that sends the emails (Google's consent page). This computer only |
+| GET | `/api/config/gmail/callback` | Where Google sends the browser back; saves the refresh token in `instance/` (never `.env`) |
 | GET | `/api/placements` | Read-only placement search with the same filters the agent uses |
 | GET | `/api/placements/company/{company}` | All records for one company (or close-name suggestions) |
 | GET | `/api/faqs?query=...` | General-guidance FAQ search |
@@ -490,7 +621,7 @@ The tools behave as follows:
 ## Running the tests
 
 ```powershell
-.venv\Scripts\python -m pytest                     # 687 tests, about 16 seconds, no key or network
+.venv\Scripts\python -m pytest                     # 735 tests, about 18 seconds, no key or network
 .venv\Scripts\python scripts\validate_data.py      # check the knowledge files
 node --test "tests/js/*.test.mjs"                  # only the JavaScript unit tests (Node 21+)
 ```
@@ -498,7 +629,7 @@ node --test "tests/js/*.test.mjs"                  # only the JavaScript unit te
 Tests use an in-memory or temporary database and never touch `data/campusconnect.db`. Agent tests
 use a scripted fake LLM, including one that misbehaves on purpose, to show that the code (not just
 the prompt) stops unsafe actions. The JavaScript tests drive the voice loop with fake speech,
-microphone and chat functions. Without Node 18+, those three pytest items are skipped.
+microphone and chat functions. Without Node 18+, those six pytest items are skipped.
 
 The optional browser checks (`tests/browser/e2e_mira.mjs`) drive the real page in headless Chrome
 or Edge, with speech and the microphone simulated. Setup and run instructions are at the top of that
@@ -533,10 +664,14 @@ The most important ones:
 - **Not production-ready.**
   - There is no login and no rate limiting.
   - Sessions are kept in server memory, so they are lost on restart and limited to one process.
-  - Tickets are stored in SQLite, with no staff dashboard and no notifications.
+  - Tickets are stored in SQLite, with no staff dashboard.
+  - Emails are sent during the request, so a slow Gmail delays the reply (up to 10 s per email).
+    An email that failed is retried only when the same ticket is submitted again.
 - **Testing by another real person is still pending.** So are real voice conversations with a
   real microphone and speakers, Whisper, and browsers other than Chrome and Edge. The automated
   checks simulate speech.
+- **Real Gmail delivery is checked by hand.** The automated tests use a fake Google. Sending
+  through a real Gmail account needs your own OAuth client and sign-in.
 
 The full list is in **[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)**.
 

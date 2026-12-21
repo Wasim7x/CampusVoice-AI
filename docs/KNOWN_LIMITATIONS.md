@@ -51,6 +51,9 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   viewports for the layout. Edge, Firefox, Safari and real phones were not tested.
 - **Gemini.** It is supported through the same code path as Groq, but it was not run against the
   real Gemini API.
+- **Real Gmail delivery.** The notification emails were tested against a fake Google only (the
+  requests, the message, every error). No email has been sent through the real Gmail API yet: that
+  needs an OAuth client and a sign-in by the account owner (README, Gmail notifications).
 
 ## Voice conversation (Mira)
 
@@ -228,6 +231,26 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
   under an answer lists the records the search actually returned, marked as demo data.
 - **FAQ answers are general guidance,** not college policy.
 
+## Notification emails
+
+- **Off until the owner connects Gmail.** Without it, tickets are created as before, and the student
+  is told no confirmation email was sent.
+- **A personal Gmail account in Testing mode.** Google ends the access after 7 days, and emails then
+  fail until Gmail is connected again. The sign-in shows "Google hasn't verified this app". Gmail's
+  daily sending limits apply. Real use needs a college Google Workspace account and a published
+  (verified) app.
+- **Sent during the request.** The student waits for the two Gmail calls. There is no queue and no
+  automatic retry: a `failed` email is sent again only if the same ticket is submitted again within
+  the 10-minute duplicate window. An `unconfirmed` email (Gmail may have sent it) is never resent.
+- **The saved refresh token is a plain file.** `instance/campusconnect.json` is git-ignored and, on
+  Linux and macOS, readable by its owner only. On Windows only the user folder's permissions protect
+  it, and it is not encrypted.
+- **Any address can receive a confirmation.** The ticket's email is not verified, so a student can
+  type someone else's address. With `ALLOWED_EMAIL_DOMAINS` set, only college addresses are
+  accepted.
+- **Delivery is not tracked after Gmail accepts the email.** "Sent" means Gmail returned a message
+  ID; a bounce or a spam folder is not seen by the app.
+
 ## What is not production-ready
 
 | Area | Current state | Needed for real use |
@@ -235,7 +258,7 @@ Test results are in [TESTING.md](TESTING.md) and the design is in [ARCHITECTURE.
 | Users | No login: anyone who can open the page can chat and create tickets | Student sign-in (e.g. college SSO) |
 | Abuse and cost | No rate limiting on chat, tickets or speech upload | Per-user rate limits to protect the API quota |
 | Conversations | Kept in server memory: lost on restart, only one process, idle ones expire after 2 hours, at most 500 kept, last 24 messages sent to the model | Sessions in Redis or a database |
-| Tickets | Demo tickets in a local SQLite file. Nobody is notified, there is no staff screen, and the status stays `open` | Postgres, a staff dashboard, email notifications |
+| Tickets | Demo tickets in a local SQLite file. There is no staff screen and the status stays `open`. Emails go out only if the owner connects Gmail, and are sent during the request (no queue) | Postgres, a staff dashboard, a send queue with retries, a Google Workspace sending account |
 | Duplicates | Same email and description within 10 minutes returns the existing ticket; a reworded description creates a new one | Smarter duplicate detection |
 | Ticket privacy | The ticket ID is the only key. A lookup shows category, description, status and a masked email (not the name). IDs are random (about one billion possibilities), but there is no rate limiting | Lookups tied to the signed-in student |
 | Data | Demo JSON files edited by hand | Verified data with an admin page and an audit trail |

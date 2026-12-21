@@ -16,11 +16,11 @@ same day; its results are marked "Mira" below.
 
 | Layer | What it covers | Result |
 |---|---|---|
-| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, the ticket form and read-backs, edge cases, and the JavaScript unit tests | **687 passed**, 27 skipped (the live-LLM scenarios, which run only on request) |
-| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns, holding while the ticket form is open), the voice-interruption detector, recognition language, voice choice, end-of-turn timing, the recognizer session (late words, restarts), the ticket form's checks | **71 passed** (5 files: 33 + 8 + 7 + 15 + 8) |
+| Automated tests (`pytest`) | Services, API, agent loop, tools, confirmation guard, language detection, speech text, conversational tickets, the ticket form and read-backs, Gmail notifications (against a fake Google), edge cases, and the JavaScript unit tests | **735 passed**, 28 skipped (27 live-LLM scenarios, which run only on request, and 1 file-permission check that runs only on Linux and macOS) |
+| JavaScript unit tests (`node --test "tests/js/*.test.mjs"`, also run by `pytest`) | Mira's voice loop (turn-taking, interruption, pauses, errors, unsure turns, holding while the ticket form is open), the voice-interruption detector, recognition language, voice choice, end-of-turn timing, the recognizer session (late words, restarts), the ticket form's checks, the ticket card's email lines | **74 passed** (6 files: 33 + 8 + 7 + 15 + 8 + 3) |
 | Data validation (`scripts/validate_data.py`) | Placement records and FAQs are well formed and labelled | OK: 8 demo records, 10 FAQs, 0 marked verified |
 | Browser checks, first version (Chrome via Playwright) | The real page against the real backend, with simulated LLM and speech | 13 runs, **all applicable checks passed** (table below) |
-| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts, the ticket form; simulated speech and microphone | **202/202 passed** (15 scenarios, [table below](#mira-browser-checks)) |
+| Browser checks, Mira (`tests/browser/e2e_mira.mjs`, committed, optional) | Welcome, voice loop, mode switching, interruption, errors, languages, accessibility, layouts, the ticket form; simulated speech and microphone | **203/203 passed** (15 scenarios, [table below](#mira-browser-checks)) |
 | Live LLM scenarios | The real model's behaviour (wording, refusing to invent, tool choice, following the language) | Groq free plan, 19 Dec 2026: `openai/gpt-oss-120b` **20/20**, `qwen/qwen3.8-27b` 13/20 ([details](#live-llm-runs-stage-10)). Mira: 3 scenarios on gpt-oss-120b. One found a language bug, fixed, and passed on re-run ([details](#live-llm-runs-mira)). Conversation quality: 1 five-turn scenario passed, and the persona and voice-ticket scenarios passed again on the new prompt ([details](#live-runs-conversation-quality)). Voice conversation: the spoken list and follow-up passed; the conversational ticket found 3 bugs (fixed) but **did not finish live** before the day's quota ran out ([details](#live-runs-voice-conversation)). Conversation flow, 21 Dec: baseline, then after the fixes. The ticket with the name in one go **passed end to end**; with the name in two turns, the name was joined live, and the run stopped on the daily limit. The last three fixes are not yet re-run live ([details](#conversation-flow-end-of-turn-and-natural-replies)) |
 | Synthetic audio | 5 English clips (Windows voice) through Groq Whisper | All 5 word for word ([details](#voice-conversation-pass)); no Hindi voice, Chrome's engine untestable under automation |
 | Real microphone and speakers | Recognition accuracy, voice quality, echo and interruption in a real room | **Not run yet**: needs a person |
@@ -79,6 +79,7 @@ node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 | File | Tests | Focus |
 |---|---:|---|
 | `test_tickets.py` | 59 | Ticket validation, lookup, ID format, duplicates, database errors, persistence, privacy |
+| `test_gmail_notifications.py` | 48 | Pass 6, Stage 3: the two emails (fields, full description, HTML escaped), sent only after the ticket is saved, the brief's 7 email scenarios, duplicates never resent, token renewal, the Google sign-in (PKCE, single-use `state`, refusals), localhost-only setup pages, saved settings over `.env`, no secrets in responses or logs (1 test skipped on Windows: owner-only file mode) |
 | `test_ticket_form.py` | 69 | Pass 6, Stage 2: Mira offers the form or answering here (details given with the request are kept, and the model can't skip the question by passing `method: "conversation"` itself); the two live conversations of 21 December replayed (a ticket request offers the choice; a form request opens the form); saying "form" (or the model choosing it) opens the form filled in with saved details; the form posts to `POST /api/tickets?session_id=…` (channel `form`, the conversation's draft finished, Mira told the new ID, which then counts as verified); form and conversation tickets have the same structure; field-by-field 422s that keep the draft; duplicates; 409 while Mira is answering; cancel; read-backs of heard names and emails (yes, no, a yes that goes on, moving on without objecting, a correction read back again, typed details not read back, re-sent values, the summary replacing a read-back, a failed turn restoring it); the answer matchers; emails spoken as "at" / "dot" |
 | `test_language.py` | 75 | English / Hindi / Hinglish detection: full sentences, explicit requests ("Hindi mein samjhao"), short messages keeping the conversation's language, the previous language never overriding a clear new one, the brief's example conversation (en → Hinglish → en), spoken Roman Hindi, and English written in Devanagari by a Hindi recognizer |
 | `test_confirmation.py` | 46 | The yes / no / unclear classifier in English, Hindi and Hinglish, including spoken forms ("Yes Mira, create it", "yes Mira but change my email") |
@@ -103,7 +104,7 @@ node tests/browser/e2e_mira.mjs http://127.0.0.1:8765
 | `test_frontend_and_errors.py` | 7 | Static files, JSON error shapes, the three views, no manual language dropdown, voice modules served as JavaScript |
 | `test_health.py` | 3 | Health endpoint, no keys exposed, missing-key warning |
 | `test_validate_data_script.py` | 2 | The data validation script |
-| `test_frontend_js.py` | 3 | Runs each `tests/js/*.test.mjs` file with Node (skipped without Node 18+) |
+| `test_frontend_js.py` | 6 | Runs each `tests/js/*.test.mjs` file with Node (skipped without Node 18+) |
 | `test_live_llm.py` | 26 | Live scenarios (skipped unless `RUN_LIVE_LLM=1`) |
 
 JavaScript unit tests (`tests/js/`):
@@ -114,6 +115,7 @@ JavaScript unit tests (`tests/js/`):
 | `ticket-form.test.mjs` | 8 | The ticket form's checks (they mirror the server's rules): cleaning, required fields, name length and letters (Hindi too), email shape, the five categories, description length, the server's 422 details mapped to fields, prefilled details |
 | `conversation.test.mjs` | 33 | The voice loop: turn order, greeting (only after the microphone is ready; none and no listening while it is denied, once after it is allowed; skipped with Mira muted), reply language, two silent rounds pause, microphone permission denied (on opening and while listening), recognition errors pause, tap and voice interruption, interruption switched off, Yes/No buttons sent as typed, mute releases the microphone, Mira muted, no Hindi voice, two AI failures pause, background tab, a late reply after End is dropped, the time-limit notice; turns marked unsure (low confidence, cut off, after a voice interruption, never a typed answer); what Mira asked for (`expects`) reaches the recognizer and is reset by a new conversation; the microphone's voice activity is passed on (none without a monitor); while the ticket form is open nothing is heard or sent (a tap doesn't end the hold), Mira finishes her sentence first, and afterwards says the result and listens again |
 | `mic-monitor.test.mjs` | 7 | The interruption detector: the student's voice over Mira's echo fires once; echo peaks, short noises and noisy rooms don't; disarm |
+| `cards.test.mjs` | 3 | The ticket card's email lines: each status the server records, in words, for the student and the administrator; no status (an older ticket, or the agent's status lookup) shows no row |
 | `speech.test.mjs` | 15 | Recognition language (follows the conversation, Whisper gets `auto`, the Settings override wins), voice choice (Indian voice first, female persona, no Hindi voice gives none, Android `hi_IN` tags), splitting long replies at the Hindi danda; a longer wait after unfinished words (English, Hinglish, Hindi), the last unfinished words kept, silence measured over the room's noise |
 
 ### Browser checks
@@ -173,7 +175,7 @@ needs `npm install --no-save playwright-core` and is not run by `pytest`. Run on
 | `server_wait_is_shown` | 6/6 | A faked slow stream (a `wait` line, a pause, then the answer): text chat and the voice screen both say "Mira will answer in about 20 s", then the answer arrives (and is spoken) with no error |
 | `natural_pauses_and_unsure_words` | 5/5 | Chrome-like recognition results: a breath after "I want to know about" doesn't end the turn and the question is sent whole; a finished sentence still ends after the short pause; a clear transcript is not flagged; a low-confidence one is sent with `speech_uncertain`; no page errors. A mutation (no longer wait) sent "I want to know about" alone and failed 1 check |
 | `answers_are_heard_whole` | 6/6 | Run 21 December 2026. Chrome-like results that arrive late, with replies that carry `expects`: "Muhammad", a 1.9 s pause, "Wasim" is sent as one message; an email said across a recognizer session that ends by itself is kept whole; a mid-sentence pause while the microphone still hears the student is held; a real 1.9 s silence after "thanks" still ends an ordinary turn; no page errors. Against the frontend at `74c9378` (before this change) it failed 4 of 6: "Muhammad" sent alone, the email split in two ("wasim dot khan" / "at gmail dot com"), the sentence cut, and the last check out of step because of the extra messages |
-| `ticket_form` | 37/37 | Run 21 December 2026 (pass 6, Stage 2), with Mira's replies scripted and the real ticket API. Text chat: the choice card; the form opens as a modal with focus on the first empty field; an empty form shows four messages (`aria-invalid` set); a bad email and a short description are explained; review shows exactly what will be sent; **Edit** keeps everything; nothing is sent before **Submit Ticket**; the ticket card shows the real ID, status, category, name, masked email, issue and time, and the ID exists in the database; a field the server refuses is shown under that field; **Cancel** and Esc submit nothing and drop the server's draft; **Answer here in chat** sends that answer. Voice: saying "form please" opens the form with the name already given; listening pauses (explained) and nothing is sent while it is open; afterwards Mira says the ID spelled out and listens again. 360 px: the dialog fits. No page errors |
+| `ticket_form` | 38/38 | Run 21 December 2026 (pass 6, Stages 2 and 3), with Mira's replies scripted and the real ticket API. Text chat: the choice card; the form opens as a modal with focus on the first empty field; an empty form shows four messages (`aria-invalid` set); a bad email and a short description are explained; review shows exactly what will be sent; **Edit** keeps everything; nothing is sent before **Submit Ticket**; the ticket card shows the real ID, status, category, name, masked email, issue and time, and the ID exists in the database; a field the server refuses is shown under that field; **Cancel** and Esc submit nothing and drop the server's draft; **Answer here in chat** sends that answer. Voice: saying "form please" opens the form with the name already given; listening pauses (explained) and nothing is sent while it is open; afterwards Mira says the ID spelled out, then "No confirmation email was sent.", and listens again. The ticket card says what happened to the emails (Gmail is not set up in this run). 360 px: the dialog fits. No page errors |
 
 ## Mira test matrix
 
@@ -494,6 +496,93 @@ Results: **687 passed**, 27 skipped; JavaScript 71/71; browser 202/202 (mock mod
 - **Placeholder values from the model.** After "I'll tell you by speaking", the model once sent the
   name "?". It was refused as invalid, and Mira asked for the name, which was the right question.
 
+## Gmail notifications (pass 6, Stage 3)
+
+The pass 6 brief asked for two emails sent through the Gmail API after a ticket is saved, a
+confirmation to the student and a notification to the administrator, with honest statuses. How it
+works and how to set it up: README, [Gmail notifications](../README.md#gmail-notifications).
+
+**How it is tested.** `tests/test_gmail_notifications.py` runs the real app, the real
+`TicketService` and the real Gmail client code. Only Google is replaced: a fake Google
+(`httpx.MockTransport`) answers the token and send endpoints, checks the PKCE verifier and the
+refresh token, and records each message it accepted, so a test can read the MIME email that would
+have gone out. No test sends a real email.
+
+The brief's 7 test scenarios:
+
+| # | Scenario | Tests (`test_gmail_notifications.py`) | What is checked |
+|---|---|---|---|
+| 1 | User email success | `test_a_new_ticket_sends_the_student_confirmation_and_the_admin_notification`, `test_the_creation_time_in_the_email_is_the_ticket_s_own`, `test_the_html_copy_shows_what_the_student_typed_as_text`, `test_a_ticket_from_the_conversation_sends_the_same_emails` | Subject "CampusConnect — Support Ticket Confirmation"; to the student's full address; name, ticket ID, category, description, creation date, status and a confirmation line; plain text and HTML (escaped); status `sent` with Gmail's message ID; the same emails for a ticket made in a conversation with Mira |
+| 2 | Admin success | the same first test, `test_the_administrator_gets_the_complete_description`, `test_the_creation_time_in_the_email_is_the_ticket_s_own` | New-ticket notification to `ADMIN_EMAIL` with the ticket ID, the student's name and full email, category, the complete description (one close to the 1,000-character limit) and the creation time; Reply-To is the student |
+| 3 | Invalid Gmail credentials | `test_refused_gmail_credentials_fail_the_emails_but_not_the_ticket` (Google answers `invalid_grant` and `invalid_client`), `test_an_access_token_revoked_early_is_renewed_once` | Both emails `failed` with `gmail_auth_failed`, the ticket is created (201) and can be looked up; an access token revoked early is renewed once and the email still goes |
+| 4 | Missing admin email | `test_without_an_admin_address_only_the_student_is_emailed`, `test_an_invalid_admin_address_is_treated_as_missing` | The student's email is sent, the admin's is `not_configured` (`admin_email_missing`); an invalid `ADMIN_EMAIL` counts as missing |
+| 5 | Gmail API failure | `test_gmail_errors_become_statuses_and_the_ticket_is_kept` (8 cases), `test_an_unexpected_error_while_building_an_email_is_contained` | Rejected (400), no permission (403), rate limited (429 and a 403 daily limit) and unreachable are `failed`; a 503, a timeout and a 200 without a message ID are `unconfirmed`, because Gmail may have sent the email. The other email is still sent. A bug while building an email is `failed`, not a crash |
+| 6 | Ticket still succeeds when email fails | every test in rows 3–5, plus `test_without_gmail_the_ticket_is_created_and_the_emails_are_not_configured` | 201 with the ticket ID in every case; without Gmail the emails are `not_configured` and the note says no email was sent |
+| 7 | Duplicate notifications prevented | `test_a_repeated_request_sends_no_second_email`, `test_a_repeated_request_sends_only_the_email_that_failed`, `test_an_email_that_may_have_been_sent_is_never_sent_again`, `test_emails_not_configured_at_first_are_sent_on_a_repeated_request_once_gmail_is_set_up`, `test_an_email_being_sent_by_another_request_is_left_alone` | The same request again gets the same ticket and Google sees no new message; only a `failed` or `not_configured` email is tried again; an `unconfirmed` or `sending` one never is |
+
+**Other checks in the same file:**
+
+- **Statuses and wording.** The lookup returns both statuses but no addresses. A ticket from before
+  this stage has no status. The `email_note` texts are checked, so "sent" is only ever said for
+  status `sent`.
+- **The Google sign-in.**
+  - `/api/config/gmail/connect` sends the browser to Google with PKCE (S256) and a `state`.
+  - The callback accepts a `state` only once and refuses one it didn't issue. It also refuses a code
+    without the matching verifier.
+  - Nothing is saved when the sign-in is cancelled at Google or the send permission was not granted.
+  - Without an OAuth client, the page says what to set.
+  - The new refresh token is saved and used; the email's From is the connected account.
+- **Settings.**
+  - The configuration pages answer only on this computer (403 otherwise).
+  - A saved connection wins over the `.env` token unless it belongs to another OAuth client.
+  - An existing `.env` without Gmail settings still works.
+  - The saved settings file is written whole; on Linux and macOS it is readable by its owner only (skipped on Windows).
+  - A broken saved settings file is ignored.
+- **Secrets.**
+  - No client secret, refresh token or access token reaches a response or a log line.
+  - The access log hides the authorization code.
+  - Health says only whether Gmail is ready.
+  - Only short error codes from Google are kept (`invalid_grant`), never its message text.
+- **Mira's wording (`test_ticket_tools.py`, `test_welcome_and_disclaimers.py`).** The model is given
+  `email_note` and a next step ("say what email_note says, nothing else about emails, never promise
+  a reply"), not the raw statuses. The rules say the same.
+- **The page.** `cards.test.mjs` covers the card's email rows. The browser `ticket_form` scenario
+  checks the card and the spoken sentence after the form ("No confirmation email was sent.", since
+  Gmail is not set up there).
+
+Results: **735 passed**, 28 skipped; JavaScript 74/74; browser 203/203 (mock model, Gmail not set
+up). The request-size guard still passes. In the final browser runs, one full run had a single miss
+that was not captured (only the end of the output was printed; every `ticket_form` check in it
+passed). The three full runs after it passed 203/203.
+
+**Live check** (real model, Groq `openai/gpt-oss-120b`, voice mode, 21 December 2026; Gmail not
+set up in this `.env`). A conversation ticket was created after "Yes, create it":
+
+| Run | Mira said | Result |
+|---|---|---|
+| First | The ticket ID only; nothing about the email | **Missed**: the model ignored `email_note` |
+| After the fix | "Your ticket has been created. The ID is CC-NAKGAN. No confirmation email was sent." | Correct, and nothing was promised |
+
+The fix was a `next_step` in the create result ("Give the ticket ID exactly, then say what
+email_note says...") and the matching rule line.
+
+**Not verified:**
+
+- **Real Gmail delivery.** No email has been sent through the real Gmail API: it needs an OAuth
+  client in Google Cloud and a sign-in by the owner of the sending account. These parts are covered
+  only against the fake Google:
+  - the real consent screen;
+  - the refresh token;
+  - the message reaching the inbox (or spam);
+  - Gmail's own limits.
+
+  The README's setup steps say how to check it by hand.
+- **Hindi and Hinglish, live.** The email note is spoken in the student's language by the model; it
+  was only checked live in English. The page's own sentence after the form has fixed Hindi and
+  Hinglish texts.
+- **The file mode on Windows.** Windows ignores the owner-only mode. The saved settings file is
+  protected only by the user's own folder permissions, and it is not encrypted.
+
 ## Stage 9 test matrix
 
 "Automated" means a `pytest` test; "Browser" means one of the runs above; "Live" means a
@@ -735,3 +824,5 @@ host's notes. Nothing here will be written from simulated or assumed sessions.
   scripted tests only. See [Live runs (voice conversation)](#live-runs-voice-conversation).
 - **Switching language by real speech.** The Devanagari-English case and spoken Roman Hindi were
   tested with typed transcripts of what the recognizers produce, not with a microphone.
+- **Real Gmail delivery.** Notification emails were tested against a fake Google only; no email
+  has gone through the real Gmail API yet. See [Gmail notifications](#gmail-notifications-pass-6-stage-3).

@@ -188,7 +188,7 @@ In roughly the order things would fail:
 | Multi-agent setup / LangGraph | One agent with 7 tools covers the job and is easy to test and explain |
 | Vector database / embeddings | The data is small and structured; exact filters are more accurate |
 | Login and user accounts | Out of scope for a few-hour prototype; listed as the top production gap |
-| Staff dashboard, email notifications | Tickets are demo tickets; this is my first "next week" item |
+| Staff dashboard, email queue | Tickets are demo tickets with no staff screen; emails are sent during the request, with no worker. Both are my first "next week" items |
 | Microservices, Kubernetes, Docker | One FastAPI process is enough; no infrastructure to explain away |
 | Frontend framework | Plain HTML/CSS/JS modules, with no build step |
 | Word-by-word streaming | The stream sends real tool progress; the answer arrives in one piece, which is simpler and keeps the ticket-ID check before anything is shown |
@@ -366,14 +366,44 @@ to see what actually happened, then read the code.
 **Honest limit:** real speech in real Chrome can't be automated, so the end-of-turn fix is
 verified with simulated recognizer timing, not a real microphone.
 
+## 19. How do the ticket emails work, and how do you know one was really sent?
+
+After a ticket is saved, the student gets a confirmation and the administrator a notice, through
+the Gmail API.
+
+- **One place.** `TicketService.create()` makes every ticket (form, conversation, API) and calls
+  the notifier only after the commit. Every email error is caught and recorded, so email can never
+  fail a ticket.
+- **OAuth, not a password.**
+  - Gmail's API takes OAuth, not an API key. I use the authorization code flow with PKCE and ask only
+    for `gmail.send` (plus `openid email`, to show which account is connected), so the app can send
+    but never read the mailbox.
+  - The owner signs in once on a page that only answers on this computer. The single-use `state`
+    blocks a forged callback, and PKCE makes a stolen code useless.
+  - The refresh token is kept in a git-ignored settings file (owner-only on Linux and macOS), never
+    in the page or the logs. I wrote the client with `httpx` instead of the Google SDK: two
+    endpoints didn't justify a new dependency.
+- **"Sent" only on proof.** An email is `sent` only when Gmail returns a message ID. A timeout or
+  a 5xx is `unconfirmed`, not failed, because Gmail may have sent it, and it is never resent. The
+  student hears what happened from those statuses: the model is given a note and told to say it,
+  and nothing else. In the first live run the model ignored the note, so I added that next step.
+- **No duplicate emails.** A table with a unique (ticket, kind) row. A request claims an email by
+  inserting the row, so a retried request finds it and sends only what failed.
+- **Proof.** 48 tests run the real app against a fake Google that checks PKCE and the tokens and
+  records each message. They cover the brief's 7 scenarios and that no secret reaches a response or
+  a log.
+
+**Honest limit:** no email has gone through the real Gmail API yet, because it needs my own
+Google sign-in. Everything up to Google's answer is tested; the real delivery is a manual check.
+
 ## Quick facts
 
 | | |
 |---|---|
-| Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS |
+| Stack | FastAPI, Pydantic, SQLAlchemy + SQLite, httpx, plain JS; Gmail API over OAuth (optional) |
 | LLM | Groq `openai/gpt-oss-120b` via the OpenAI-compatible API (Gemini also supported); mock mode without a key |
 | Tools | 7: three read-only knowledge tools, four ticket tools |
-| Tests | 687 automated (`pytest`, scripted fake LLM; includes 71 JavaScript unit tests of the voice loop and the ticket form's checks), 20 + 3 + 1 + 2 + 1 live scenarios plus the conversation-flow runs of 21 December, 13 first-version browser runs, 202 Mira browser checks, 5 synthetic clips through Whisper |
+| Tests | 735 automated (`pytest`, scripted fake LLM and a fake Google; includes 74 JavaScript unit tests of the voice loop, the ticket form's checks and the ticket card), 20 + 3 + 1 + 2 + 1 live scenarios plus the conversation-flow, ticket form and email-note runs of 21 December, 13 first-version browser runs, 203 Mira browser checks, 5 synthetic clips through Whisper |
 | Voice | Turn-based loop on the browser's speech recognition and synthesis; optional Groq Whisper; one agent for voice and text |
 | Languages | English, Hindi, Hinglish, detected per message (explicit requests, script, weighted words, context fallback) |
 | Data | 8 demo placement records, 10 demo FAQs, none verified |

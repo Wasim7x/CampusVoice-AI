@@ -47,7 +47,7 @@ from app.schemas.ticket import TicketCategory, TicketCreate, TicketCreatedRespon
 from app.services.confirmation import classify_confirmation
 from app.services.session_store import PendingTicket, TicketDraft
 from app.services.ticket_fields import CATEGORY_LABELS, FIELD_LABELS, check_field
-from app.services.ticket_service import TicketService
+from app.services.ticket_service import TicketNotifier, TicketService
 from app.tools.registry import Tool, ToolContext, ToolRegistry
 
 RULES_FILE = Path(__file__).resolve().parent.parent / "prompts" / "ticket_rules.md"
@@ -187,10 +187,28 @@ def ticket_summary(data: TicketCreate) -> dict[str, str]:
     }
 
 
+# Live (2026-12-21): with only email_note in the result, the model gave the ticket ID and said
+# nothing about the email. The brief asks that the student is told clearly whether it was sent.
+CREATED_STEP = ("Give the ticket ID exactly, then say what email_note says, in the student's language. "
+                "Say nothing else about emails, and never promise a reply.")
+
+
+def without_email_statuses(data: dict[str, Any]) -> dict[str, Any]:
+    """What the model is shown of a created ticket: the email_note says it in words, and the
+    status codes (kept for the page's ticket card) would only add tokens."""
+    return {k: v for k, v in data.items() if k not in ("user_email_status", "admin_email_status")}
+
+
+def created_ticket_history(data: dict[str, Any]) -> dict[str, Any]:
+    """What later turns keep: the ticket and its email note, not this turn's instruction."""
+    return {k: v for k, v in without_email_statuses(data).items() if k != "next_step"}
+
+
 def register_ticket_tools(
     registry: ToolRegistry,
     session_factory: sessionmaker[Session],
     allowed_email_domains: list[str],
+    notifier: TicketNotifier | None = None,  # sends the emails once a ticket is saved (pass 6, Stage 3)
 ) -> None:
     def prepare(args: TicketDetailsArgs, context: ToolContext) -> dict[str, Any]:
         session = context.session
@@ -303,10 +321,11 @@ def register_ticket_tools(
 
         try:
             with session_factory() as db:
-                result = TicketService(db, allowed_email_domains=allowed_email_domains).create(
+                result = TicketService(db, allowed_email_domains=allowed_email_domains, notifier=notifier).create(
                     pending.data, channel="agent"
                 )
                 ticket = TicketCreatedResponse.model_validate(result.ticket).model_dump(mode="json")
+                emails = result.emails.response_fields(ticket["email_masked"]) if result.emails is not None else {}
         except AppError as exc:
             # Keep the draft so the student can simply say yes again to retry.
             session.pending_ticket = replace(pending, prepared_turn=context.turn)
@@ -327,6 +346,8 @@ def register_ticket_tools(
             "created_at": ticket["created_at"],
             "email_masked": ticket["email_masked"],
             "notice": DEMO_TICKET_NOTICE,
+            **emails,  # what happened to the two emails: Mira says only what email_note says
+            **({"next_step": CREATED_STEP} if emails else {}),
             **({"note": "An identical ticket was created in the last few minutes; this is that ticket."}
                if result.duplicate else {}),
         }
@@ -365,6 +386,8 @@ def register_ticket_tools(
         ),
         args_model=NoArgs,
         handler=create,
+        llm_view=without_email_statuses,
+        history_view=created_ticket_history,
         prompt_hint="create the drafted ticket, only after the student said yes to the summary.",
     ))
     registry.register(Tool(

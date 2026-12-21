@@ -8,7 +8,10 @@
 // Setup (once, no package.json needed):   cd tests/browser && npm install --no-save playwright-core
 // Start the app in mock mode with a throwaway database, e.g. (bash):
 //   LLM_PROVIDER=mock STT_PROVIDER=browser DATABASE_URL=sqlite:///./e2e_test.db \
+//     SAVED_CONFIG_FILE=./e2e_no_settings.json \
 //     .venv/Scripts/python -m uvicorn app.main:app --app-dir backend --port 8765
+// The ticket_form checks expect Gmail not to be set up: keep the Gmail settings out of .env, and
+// point SAVED_CONFIG_FILE at a file that doesn't exist, so no saved Gmail connection is used.
 // Run:   node tests/browser/e2e_mira.mjs [baseUrl] [scenario...]
 // Env:   BROWSER_CHANNEL=chrome|msedge (default chrome), or BROWSER_PATH=<path to the executable>
 //        SHOTS_DIR=<folder for screenshots> (default: a folder in the OS temp directory)
@@ -738,6 +741,11 @@ const scenarios = {
       card?.rows.Name === "Priya K Sharma" && card.rows.Email === "pr***@example.com"
         && card.rows.Issue === "My marksheet upload keeps failing on the portal." && Boolean(card.rows.Raised),
       JSON.stringify(card?.rows));
+    // Gmail is not set up on the test server: the card says so, and never claims an email was sent.
+    check("form: the card says what happened to the emails (Gmail not set up here)",
+      card?.rows["Confirmation email"] === "Not sent (email isn't set up)"
+        && card.rows.Administrator === "Not notified (email isn't set up)",
+      JSON.stringify(card?.rows));
     const lookup = card ? await page.evaluate(async (id) => (await fetch(`/api/tickets/${id}`)).json(), card.id) : null;
     check("form: the ticket really exists in the database", lookup?.ticket_id === card?.id && lookup?.category === "documents", JSON.stringify(lookup));
     check("form: the choice card can't be used again",
@@ -825,8 +833,10 @@ const scenarios = {
     const ticketId = await voice.page.$eval(".action-card--ticket .action-card-id", (p) => p.textContent).catch(() => "");
     const spelled = `C C ${ticketId.slice(3).split("").join(" ")}`;
     await voice.page.waitForFunction((text) => window.__spoken.some((s) => s.text?.includes(text)), spelled, { timeout: 8000 }).catch(() => {});
-    check("voice form: Mira says the new ticket's ID, spelled out",
-      Boolean(ticketId) && await voice.page.evaluate((text) => window.__spoken.some((s) => s.text === `Your ticket has been created. The ticket ID is ${text}.`), spelled),
+    // ...and, as the server reported it, that no confirmation email went out (Gmail isn't set up here).
+    check("voice form: Mira says the new ticket's ID, spelled out, and that no email was sent",
+      Boolean(ticketId) && await voice.page.evaluate((text) => window.__spoken.some((s) => s.text
+        === `Your ticket has been created. The ticket ID is ${text}. No confirmation email was sent.`), spelled),
       JSON.stringify(await voice.page.evaluate(() => window.__spoken.map((s) => s.text))));
     await voice.page.waitForFunction(() => document.querySelectorAll("#chat-log .msg--user").length >= 3, null, { timeout: 15000 }).catch(() => {});
     check("voice form: listening continues afterwards", voiceTurns[2] === "thanks, that's all", voiceTurns.join(" | "));

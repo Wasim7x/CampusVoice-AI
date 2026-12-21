@@ -2,7 +2,8 @@
 
 CampusConnect is one FastAPI app. It serves the page and the API from the same server, keeps
 tickets in SQLite, reads placement data from JSON files, and talks to one LLM provider over HTTP.
-There is one agent loop, one tool registry, no background workers and no other services.
+When Gmail is connected, it also sends notification emails through the Gmail API. There is one
+agent loop, one tool registry, no background workers and no other services.
 
 **Mira** is the assistant students meet on the page. She is a voice-first front end, a persona in
 the system prompt and a language detector on the server. She is not a second agent: a spoken
@@ -21,7 +22,7 @@ flowchart LR
     end
 
     subgraph Server["FastAPI server (one process)"]
-        API["API routes<br/>/api/chat/stream, /api/chat,<br/>/api/tickets, /api/stt, /api/health"]
+        API["API routes<br/>/api/chat/stream, /api/chat,<br/>/api/tickets, /api/stt, /api/health,<br/>/api/config/gmail (this computer only)"]
         AGENT["Agent loop<br/>services/agent.py"]
         SESS["Session store (in memory)<br/>history + ticket draft"]
         REG["Tool registry<br/>validates every tool call"]
@@ -29,6 +30,7 @@ flowchart LR
         TT["Ticket tools<br/>prepare, create, cancel, status"]
         PS["Placement and FAQ services"]
         TS["TicketService<br/>SQLAlchemy ORM"]
+        NS["Notifications<br/>services/notifications.py"]
     end
 
     JSON[("data/*.json<br/>DEMO DATA")]
@@ -36,6 +38,7 @@ flowchart LR
     LLM["LLM provider<br/>Groq or Gemini<br/>(OpenAI-compatible API)"]
     WH["Groq Whisper<br/>(optional)"]
     BSR["Browser speech service<br/>(Chrome or Edge)"]
+    GM["Gmail API<br/>(optional, OAuth)"]
 
     UI -- "JSON / NDJSON over HTTP" --> API
     UI <--> VL
@@ -50,6 +53,10 @@ flowchart LR
     AGENT --> REG
     REG --> KT --> PS --> JSON
     REG --> TT --> TS --> DB
+    API -- "ticket form" --> TS
+    TS -- "after the ticket is saved" --> NS
+    NS --> DB
+    NS --> GM
     API -- "/api/stt" --> WH
     API -- "reply + speech_text" --> UI
     UI --> TTS
@@ -83,6 +90,9 @@ How `create_app()` in `backend/app/main.py` wires it together:
 | `sessions` | In-memory `SessionStore` |
 | `stt` | Whisper client, used only when `STT_PROVIDER=groq_whisper` |
 | `system_template` | `prompts/system_prompt.md`, loaded once |
+| `saved_config` | `SavedConfig`: settings saved by the app itself (`instance/campusconnect.json`, git-ignored), such as the Gmail connection |
+| `gmail` | `GmailManager`: which Gmail settings are in use (saved ones first, then `.env`), the Google sign-in, and the `GmailClient` |
+| `notifications` | `NotificationService`, given to `TicketService` by the ticket API and the ticket tools |
 
 ## Frontend and backend communication
 
@@ -575,7 +585,40 @@ sequenceDiagram
 - **Status lookup.** `get_ticket_status` and `GET /api/tickets/{id}` return the category,
   description, status and a masked email, never the name. Case and the dash are optional, so a
   spoken "cc 7k4m2q" works.
-- **Demo tickets only.** Nobody is notified and the status stays `open`; there is no staff screen.
+- **Demo tickets.** The status stays `open` and there is no staff screen. When Gmail is connected,
+  the student and the administrator are emailed (below).
+
+### Notification emails
+
+`TicketService.create()` is the one place a ticket is made, for the form, a conversation and the
+API alike. After the ticket is committed, it hands the ticket to `NotificationService`, which sends
+two emails through the Gmail API: a confirmation to the student and a notice to `ADMIN_EMAIL`.
+
+- **The ticket never depends on email.** Sending happens after the commit. Every error is caught
+  and becomes a status: `sent`, `not_configured`, `failed`, `unconfirmed` or `sending`. It is never
+  a failed request.
+- **"Sent" means Gmail returned a message ID.** A timeout, a 5xx or a 200 without an ID is
+  `unconfirmed`, because the email may have gone out.
+- **No duplicate emails.** The `ticket_notifications` table has one row per ticket and email kind
+  (a unique constraint). A request is claimed by inserting that row, or by changing a `failed` or
+  `not_configured` row. A repeated request (the duplicate window returns the same ticket) therefore
+  sends only what has not gone yet. An `unconfirmed` email is never sent again.
+- **What the student is told comes from the statuses.**
+  - The API returns `user_email_status`, `admin_email_status` and `email_note`.
+  - The model gets only `email_note`, not the status codes, with a next step to say it and nothing
+    more. Later turns keep the note but not the next step.
+  - The card shows the statuses; the page's spoken sentence after the form is built from them.
+- **Gmail access is OAuth, not a password.**
+  - The owner signs in once at `/api/config/gmail/connect` (authorization code flow with PKCE;
+    scopes `gmail.send` and `openid email`, so the app can send but not read the mailbox).
+  - The refresh token is saved in the app's settings file (git-ignored; owner-only on Linux and
+    macOS). It can also come from `.env`.
+  - `GmailClient` renews short-lived access tokens with it, using `httpx`; there is no Google SDK.
+  - The configuration routes answer only requests from this computer. No secret reaches a
+    response, the page or the logs.
+- **Synchronous on purpose.** The emails go out before the response, so it waits for two Gmail calls
+  (and a token renewal when needed, at most 10 s each). A queue would mean a worker process; the
+  table already records what still needs sending.
 
 ## Speech-to-text
 

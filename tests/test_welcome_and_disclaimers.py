@@ -148,14 +148,16 @@ def test_the_knowledge_rules_drop_the_demo_note_but_keep_the_honesty_rules(app):
     assert "Say once, briefly, when records are DEMO DATA" not in rules
 
 
-def test_a_created_ticket_is_not_described_as_sent_to_a_college_office(app):
+def test_emails_are_described_only_as_the_ticket_tool_reports_them(app):
     rules = app.state.tool_registry.capability_text()
-    # A live run (2026-12-21) said "You'll receive an email shortly with the details": nothing
-    # sends one, so the rule covers promised emails and replies too.
+    # A live run (2026-12-21) said "You'll receive an email shortly with the details" when nothing
+    # sent one. Since pass 6 (Stage 3) emails are sent, but only Gmail's answer says whether one went
+    # out: create_support_ticket returns that as email_note, and Mira repeats only that.
     assert (
-        "give it exactly as returned, with no demo note; never say it was sent anywhere or promise an "
-        "email or reply (nobody is notified)" in rules
+        "give it exactly as returned, with no demo note, and say what its email_note says (nothing else "
+        "about emails); never promise a reply" in rules
     )
+    assert "nobody is notified" not in rules
     assert "say it is a demo ticket in this app" not in rules
 
 

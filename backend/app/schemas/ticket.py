@@ -5,11 +5,13 @@ Three separate models make it explicit what comes in and what goes out:
 - TicketCreatedResponse returned to the person who just created the ticket
 - TicketStatusResponse  returned by the lookup endpoint. That endpoint is unauthenticated (anyone
                         with the ID can call it), so it omits the name and masks the email.
+Both responses of the API also say what happened to the two notification emails (pass 6, Stage 3).
 """
 
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -112,14 +114,32 @@ class _TicketOut(BaseModel):
         return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
+# What happened to a notification email (models/notification.py explains each one).
+EmailStatus = Literal["sent", "failed", "not_configured", "unconfirmed", "sending"]
+
+
+class EmailDelivery(BaseModel):
+    user_email_status: EmailStatus | None = Field(
+        default=None, description="The confirmation email to the student. \"sent\" only when Gmail confirmed it.")
+    admin_email_status: EmailStatus | None = Field(
+        default=None, description="The notification email to the administrator.")
+
+
 class TicketStatusResponse(_TicketOut):
     """Lookup response: no name, masked email."""
 
 
-class TicketCreatedResponse(_TicketOut):
+class TicketLookupResponse(TicketStatusResponse, EmailDelivery):
+    """GET /api/tickets/{id}: the status, and what happened to the ticket's emails (null for a
+    ticket created before notifications existed)."""
+
+
+class TicketCreatedResponse(_TicketOut, EmailDelivery):
     student_name: str
     duplicate: bool = Field(
         default=False,
         description="True when an identical request was made recently and the existing ticket is returned.",
     )
-    notice: str = "This is an application-level demo ticket. It has not been sent to a college office."
+    email_note: str | None = Field(
+        default=None, description="One or two sentences saying which emails were sent, to show the student.")
+    notice: str = "This is an application-level demo ticket, stored in CampusConnect."

@@ -147,6 +147,25 @@ const FORM_SPEECH = {
     hinglish: "Theek hai, maine form band kar diya. Kuch bhi submit nahi hua.",
   },
 };
+// Said after a form ticket's ID, only as the server reported the confirmation email: "sent" means
+// Gmail confirmed it. Nothing is said when it is unconfirmed (the card shows that).
+const FORM_EMAIL_SPEECH = {
+  sent: {
+    en: "A confirmation email has been sent to you.",
+    hi: "पुष्टि का ईमेल आपको भेज दिया गया है।",
+    hinglish: "Confirmation email aapko bhej diya gaya hai.",
+  },
+  not_configured: {
+    en: "No confirmation email was sent.",
+    hi: "पुष्टि का ईमेल नहीं भेजा गया।",
+    hinglish: "Confirmation email nahi bheja gaya.",
+  },
+  failed: {
+    en: "The confirmation email couldn't be sent.",
+    hi: "पुष्टि का ईमेल नहीं भेजा जा सका।",
+    hinglish: "Confirmation email nahi bheja ja saka.",
+  },
+};
 const FORM_HOLD_NOTICE = { kind: "info", text: "Listening is paused while the ticket form is open." };
 // What Mira is doing while a tool runs (reported live by the server, not guessed).
 const TOOL_STATUS = {
@@ -380,8 +399,8 @@ function showResult(data) {
   });
   for (const event of data.events || []) {
     if (event.tool === "create_support_ticket" && event.ok && event.data?.ticket_id) {
-      const { ticket_id, status, category, duplicate } = event.data;
-      addCard("ticket", { ticket_id, status, category, duplicate });
+      const { ticket_id, status, category, duplicate, user_email_status, admin_email_status } = event.data;
+      addCard("ticket", { ticket_id, status, category, duplicate, user_email_status, admin_email_status });
     } else if (event.tool === "get_ticket_status" && event.ok && event.data?.ticket) {
       addCard("status", event.data.ticket);
     }
@@ -418,12 +437,21 @@ function ticketFormClosed({ status, ticket }) {
   const language = conversationLanguage() || "en";
   let say = null;
   if (status === "created") {
-    const { ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at } = ticket;
+    const {
+      ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at,
+      user_email_status, admin_email_status,
+    } = ticket;
     addCard("ticket", {
-      ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at, via: "form",
+      ticket_id, status: ticketStatus, category, duplicate, student_name, email_masked, description, created_at,
+      user_email_status, admin_email_status, via: "form",
     });
     const words = FORM_SPEECH[duplicate ? "duplicate" : "created"];
-    say = { text: (words[language] || words.en)(spellTicketId(ticket_id)), language };
+    const email = FORM_EMAIL_SPEECH[user_email_status];
+    say = {
+      text: [(words[language] || words.en)(spellTicketId(ticket_id)), email ? email[language] || email.en : ""]
+        .filter(Boolean).join(" "),
+      language,
+    };
   } else {
     addMessage("system", "Ticket form closed. Nothing was submitted.");
     say = { text: FORM_SPEECH.cancelled[language] || FORM_SPEECH.cancelled.en, language };

@@ -29,15 +29,18 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.api import chat, health, knowledge, stt, tickets
+from app.api import chat, config, health, knowledge, stt, tickets
 from app.core.config import FRONTEND_DIR, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.saved_config import SavedConfig
 from app.database.session import create_db_engine, create_session_factory, init_db
 from app.schemas.knowledge import FaqDataset, PlacementDataset
 from app.services.data_source import JsonDataSource
 from app.services.faq_service import FaqService
+from app.services.gmail import GmailManager
 from app.services.llm import create_llm_provider
+from app.services.notifications import NotificationService
 from app.services.placement_service import PlacementService
 from app.services.prompt_builder import load_system_template
 from app.services.session_store import SessionStore
@@ -105,7 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     yield
     engine.dispose()
-    for client in (app.state.llm, app.state.stt):
+    for client in (app.state.llm, app.state.stt, app.state.gmail):
         close = getattr(client, "close", None)
         if callable(close):
             close()
@@ -136,7 +139,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.faqs = FaqService(JsonDataSource(settings.faq_data_file, FaqDataset, "placement FAQs"))
     app.state.tool_registry = ToolRegistry()
     register_knowledge_tools(app.state.tool_registry, app.state.placements, app.state.faqs)
-    register_ticket_tools(app.state.tool_registry, app.state.session_factory, settings.allowed_email_domain_list)
+    # Notification emails (pass 6, Stage 3): Gmail set up from saved settings, then .env. The ticket
+    # API and the agent's ticket tools get the same notifier, so every new ticket sends the same emails.
+    app.state.saved_config = SavedConfig(settings.saved_config_file)
+    app.state.gmail = GmailManager(settings, app.state.saved_config)
+    app.state.notifications = NotificationService(app.state.session_factory, app.state.gmail)
+    register_ticket_tools(app.state.tool_registry, app.state.session_factory, settings.allowed_email_domain_list,
+                          notifier=app.state.notifications)
     app.state.sessions = SessionStore()
     app.state.stt = create_stt_service(settings)  # server-side transcription; unused in browser mode
     app.state.system_template = load_system_template()
@@ -147,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tickets.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(stt.router, prefix="/api")
+    app.include_router(config.router, prefix="/api")
 
     if FRONTEND_DIR.is_dir():
         app.mount("/static", FrontendFiles(directory=FRONTEND_DIR), name="static")
@@ -167,6 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     for warning in settings.config_warnings():
         logger.warning("Config: %s", warning)
+    logger.info("Gmail notifications: %s", app.state.gmail.describe())
     return app
 
 
